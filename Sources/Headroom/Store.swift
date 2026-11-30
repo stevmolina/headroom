@@ -78,6 +78,8 @@ final class UsageStore {
     /// The last Muse reading; Muse is asked at most every three minutes.
     private var museResult: Result<ProviderUsage, ProviderProblem>?
     private var museFetchedAt: Date?
+    /// Each provider's last cards and when they came, to ride out one failed poll.
+    private var lastGood: [String: (cards: [ProviderUsage], at: Date)] = [:]
 
     private(set) var isRefreshingUsage = false
     private(set) var isRefreshingSessions = false
@@ -177,6 +179,17 @@ final class UsageStore {
                 case nil: break
                 }
                 let at = Date()
+                // One failed poll (a slow reply, a busy lock) should not make a
+                // provider vanish: keep its last cards for 15 minutes.
+                for problem in found where !fresh.contains(where: { $0.provider == problem.provider }) {
+                    if let kept = lastGood[problem.provider], at.timeIntervalSince(kept.at) < 15 * 60 {
+                        fresh += kept.cards
+                    }
+                }
+                found.removeAll { p in fresh.contains { $0.provider == p.provider } }
+                for provider in Set(reading.cards.map(\.provider)) {
+                    lastGood[provider] = (reading.cards.filter { $0.provider == provider }, at)
+                }
                 withAnimation(.smooth(duration: 0.6)) {
                     usage = fresh
                     problems = found
