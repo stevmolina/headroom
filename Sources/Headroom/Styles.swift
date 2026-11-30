@@ -213,6 +213,10 @@ struct CardLimits: View {
                     }
                 }
             }
+            if !store.problems.isEmpty {
+                Rectangle().fill(Theme.hairline).frame(height: 1).padding(.vertical, 10)
+                ProblemRows()
+            }
         }
     }
 
@@ -288,6 +292,7 @@ struct RingsLimits: View {
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.amber)
             }
+            ProblemRows()
         }
     }
 
@@ -381,6 +386,7 @@ struct FocusLimits: View {
                     }
                 }
             }
+            ProblemRows()
         }
     }
 
@@ -470,5 +476,40 @@ private struct Chip: View {
         .lineLimit(1)
         .padding(.horizontal, 6).padding(.vertical, 3)
         .background(Capsule().fill(level == .normal ? Color.primary.opacity(0.06) : tint.opacity(0.13)))
+    }
+}
+
+// MARK: - Providers with no reading
+
+/// Providers that are set up but gave no reading: their mark, name and what
+/// to do, so nothing silently disappears from the panel.
+struct ProblemRows: View {
+    @Environment(UsageStore.self) private var store
+
+    var body: some View {
+        if !store.problems.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                ForEach(store.problems) { problem in
+                    HStack(alignment: .firstTextBaseline, spacing: 10) {
+                        ProviderMark(provider: problem.provider, size: 15)
+                            .opacity(0.55)
+                            .frame(width: 20)
+                            .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 3 }
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(problem.provider)
+                                .font(.system(size: 12.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                            Text(problem.fix)
+                                .font(.system(size: 11))
+                                .foregroundStyle(.tertiary)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .textSelection(.enabled)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .help(problem.message)
+                }
+            }
+        }
     }
 }

@@ -164,6 +164,7 @@ struct LimitsSection: View {
                     }
                 }
             }
+            ProblemRows()
         }
     }
 }

@@ -74,6 +74,13 @@ final class HeadroomTests: XCTestCase {
         XCTAssertNil(Burn.pace(label: "mystery", resetsAt: now.addingTimeInterval(3600), now: now))
     }
 
+    func testProblemsKeepOnlySkippedProvidersOnce() {
+        let line = #"TOKSCALE_DIAGNOSTICS [{"provider":"Claude","message":"rate-limited","disposition":"showing cached usage"},{"provider":"Cursor","message":"Cursor refresh token was rejected. Sign in again in Cursor.","disposition":"skipped"},{"provider":"Grok Bot","message":"Cursor refresh token was rejected. Sign in again in Cursor.","disposition":"skipped"}]"#
+        let problems = ProviderProblem.parse(stderr: Data(("noise\n" + line + "\n").utf8))
+        XCTAssertEqual(problems.map(\.provider), ["Cursor"])
+        XCTAssertEqual(problems.first?.fix, "Signed out. Run cursor-agent login in a terminal.")
+    }
+
     func testPercentMatchesTokscaleRounding() {
         XCTAssertEqual(Fmt.percent(47.85885), "48%")
         XCTAssertEqual(Fmt.percent(1.3384), "1%")

@@ -73,6 +73,12 @@ final class UsageStore {
     private(set) var sessionsFetchedAt: Date?
     private(set) var weekFetchedAt: Date?
 
+    /// Providers that are set up but gave no reading, with what to do.
+    private(set) var problems: [ProviderProblem] = []
+    /// The last Muse reading; Muse is asked at most every three minutes.
+    private var museResult: Result<ProviderUsage, ProviderProblem>?
+    private var museFetchedAt: Date?
+
     private(set) var isRefreshingUsage = false
     private(set) var isRefreshingSessions = false
     private(set) var usageError: String?
@@ -156,10 +162,24 @@ final class UsageStore {
         Task {
             defer { isRefreshingUsage = false }
             do {
-                let fresh = try await tokscale.usage()
+                let askMuse = (museFetchedAt.map { Date().timeIntervalSince($0) } ?? .infinity) > 170
+                async let museTask: Result<ProviderUsage, ProviderProblem>?? = askMuse ? Muse.read() : nil
+                let reading = try await tokscale.usage()
+                if let fresh = await museTask {
+                    museResult = fresh
+                    museFetchedAt = Date()
+                }
+                var fresh = reading.cards
+                var found = reading.problems
+                switch museResult {
+                case .success(let card): fresh.append(card)
+                case .failure(let problem): found.append(problem)
+                case nil: break
+                }
                 let at = Date()
                 withAnimation(.smooth(duration: 0.6)) {
                     usage = fresh
+                    problems = found
                     usageFetchedAt = at
                 }
                 history.record(fresh, at: at)
