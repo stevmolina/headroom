@@ -25,6 +25,28 @@ struct TabsLayout: View {
     @State private var pageHeight: CGFloat = 200
 
     var body: some View {
+        if store.style.isDashboard {
+            ScrollView(.vertical, showsIndicators: false) {
+                Group {
+                    switch store.style {
+                    case .overview: DashOverview(appeared: appeared, onSelect: onSelect)
+                    case .providers: DashProviders(appeared: appeared, onSelect: onSelect)
+                    case .pulse: DashPulse(appeared: appeared, onSelect: onSelect)
+                    default: DashTabs(appeared: appeared, onSelect: onSelect)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.top, 12)
+                .padding(.bottom, 16)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pageHeight = $0 }
+            }
+            .frame(height: min(pageHeight, PanelSize.pageMax))
+        } else {
+            tabbed
+        }
+    }
+
+    private var tabbed: some View {
         VStack(spacing: 0) {
             if store.style == .classic {
                 Picker("", selection: $tab.animation(.smooth(duration: 0.25))) {
@@ -48,8 +70,8 @@ struct TabsLayout: View {
                         switch store.style {
                         case .classic: LimitsSection(showsTitle: false, appeared: appeared)
                         case .card: CardLimits(appeared: appeared)
-                        case .rings: RingsLimits(appeared: appeared)
                         case .focus: FocusLimits(appeared: appeared)
+                        default: RingsLimits(appeared: appeared)
                         }
                     case .today:
                         VStack(alignment: .leading, spacing: 22) {

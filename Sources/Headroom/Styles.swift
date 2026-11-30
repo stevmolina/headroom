@@ -4,11 +4,20 @@ import SwiftUI
 /// `HEADROOM_STYLE=card|rings|focus|classic` for screenshots.
 enum PanelStyle: String, CaseIterable, Identifiable {
     case card, rings, focus, classic
+    // Rings-based dashboards (prototypes): each owns the whole page under the header.
+    case overview, providers, pulse, ringtabs
 
     var id: String { rawValue }
 
+    /// True for the dashboards that draw the whole page themselves.
+    var isDashboard: Bool { [.overview, .providers, .pulse, .ringtabs].contains(self) }
+
     var title: String {
         switch self {
+        case .overview: return "Rings · Overview"
+        case .providers: return "Rings · Providers"
+        case .pulse: return "Rings · Pulse"
+        case .ringtabs: return "Rings · Tabs"
         case .card: return "Card"
         case .rings: return "Rings"
         case .focus: return "Focus"
@@ -305,7 +314,7 @@ struct RingsLimits: View {
     }
 }
 
-private struct RingTile: View {
+struct RingTile: View {
     var group: LimitGroup
     var now: Date
     var appeared: Bool
@@ -462,7 +471,7 @@ private struct FocusHero: View {
 }
 
 /// "Session 43%" on a soft capsule, tinted when low.
-private struct Chip: View {
+struct Chip: View {
     var row: LimitRow
 
     var body: some View {
