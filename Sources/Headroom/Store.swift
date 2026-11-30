@@ -165,10 +165,11 @@ final class UsageStore {
             defer { isRefreshingUsage = false }
             do {
                 let askMuse = (museFetchedAt.map { Date().timeIntervalSince($0) } ?? .infinity) > 170
-                async let museTask: Result<ProviderUsage, ProviderProblem>?? = askMuse ? Muse.read() : nil
+                let museTask: Task<Result<ProviderUsage, ProviderProblem>?, Never>? =
+                    askMuse ? Task.detached { await Muse.read() } : nil
                 let reading = try await tokscale.usage()
-                if let fresh = await museTask {
-                    museResult = fresh
+                if let museTask {
+                    museResult = await museTask.value
                     museFetchedAt = Date()
                 }
                 var fresh = reading.cards
