@@ -4,9 +4,9 @@ import SwiftUI
 enum PanelSize {
     static let width: CGFloat = 380
     /// The tallest the panel grows before its page scrolls.
-    static let height: CGFloat = 560
+    static let height: CGFloat = 730
     /// The tallest a tab's page grows before it scrolls.
-    static let pageMax: CGFloat = 470
+    static let pageMax: CGFloat = 640
 }
 
 // MARK: - Tabs
