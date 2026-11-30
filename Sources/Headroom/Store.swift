@@ -10,6 +10,20 @@ struct LimitRow: Identifiable, Hashable {
     var used: Double
     var resetsAt: Date?
     var runsOutIn: TimeInterval?
+    /// Percent of the window's time still to come: where the bar would end at an even pace.
+    var pace: Double?
+    /// Raw label from tokscale ("5h", "Session", "Weekly"), for the window length.
+    var rawLabel: String = ""
+
+    /// The run-out time worth a warning: within a day, or once the limit is low.
+    /// "Runs out in 4d" on a healthy weekly limit is noise.
+    var warning: TimeInterval? {
+        guard let runsOutIn, runsOutIn < 24 * 3600 || Level(remaining: remaining) != .normal else { return nil }
+        return runsOutIn
+    }
+
+    /// Left less than the even-pace share: spending faster than the window allows.
+    var behindPace: Bool { pace.map { remaining < $0 - 2 } ?? false }
 }
 
 /// A provider block in the Limits section.
@@ -19,6 +33,8 @@ struct LimitGroup: Identifiable, Hashable {
     var group: String?
     var plan: String?
     var rows: [LimitRow]
+    /// Free full resets the provider has granted (Codex), when any.
+    var freeResets: Int = 0
 
     var title: String {
         guard let group else { return provider }
@@ -70,6 +86,11 @@ final class UsageStore {
 
     var hiddenProviders: Set<String> {
         didSet { UserDefaults.standard.set(Array(hiddenProviders), forKey: "hiddenProviders") }
+    }
+
+    /// The look of the Limits tab.
+    var style: PanelStyle = PanelStyle.initial {
+        didSet { UserDefaults.standard.set(style.rawValue, forKey: "panelStyle") }
     }
 
     var tokscaleOverride: String {
@@ -192,10 +213,13 @@ final class UsageStore {
                     remaining: m.remainingPercent,
                     used: m.usedPercent,
                     resetsAt: m.resetsAt,
-                    runsOutIn: forecast(rowId: rowId, metric: m)
+                    runsOutIn: forecast(rowId: rowId, metric: m),
+                    pace: Burn.pace(label: m.label, resetsAt: m.resetsAt, now: now),
+                    rawLabel: m.label
                 )
             }
-            return LimitGroup(id: id, provider: card.provider, group: group, plan: card.plan, rows: rows)
+            return LimitGroup(id: id, provider: card.provider, group: group, plan: card.plan, rows: rows,
+                              freeResets: card.resetCredits?.availableCount ?? 0)
         }
     }
 
@@ -231,6 +255,7 @@ final class UsageStore {
         switch label.lowercased() {
         case "5h": return "5 hour"
         case "weekly": return "Weekly"
+        case "session": return "Session"
         default: return label.prefix(1).uppercased() + label.dropFirst()
         }
     }

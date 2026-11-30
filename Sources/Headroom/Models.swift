@@ -26,10 +26,22 @@ struct ProviderUsage: Codable, Hashable {
         }
     }
 
+    /// Free full resets a provider has granted (Codex). Only the count is read.
+    struct ResetCredits: Codable, Hashable {
+        var availableCount: Int?
+        enum CodingKeys: String, CodingKey { case availableCount = "available_count" }
+    }
+
     var provider: String
     var plan: String?
     var account: Account?
     var metrics: [Metric]
+    var resetCredits: ResetCredits?
+
+    enum CodingKeys: String, CodingKey {
+        case provider, plan, account, metrics
+        case resetCredits = "reset_credits"
+    }
 }
 
 // MARK: - `tokscale sessions --json`

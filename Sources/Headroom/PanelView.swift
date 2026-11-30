@@ -27,11 +27,15 @@ struct PanelView: View {
                                                 removal: .move(edge: .leading).combined(with: .opacity)))
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .frame(maxWidth: .infinity, alignment: .top)
             .clipped()
         }
         .frame(width: PanelSize.width)
-        .frame(maxHeight: .infinity)
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+            NotificationCenter.default.post(name: .headroomPanelHeight, object: h)
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
         .onAppear { playEntrance() }
         .onReceive(NotificationCenter.default.publisher(for: .headroomPanelOpened)) { _ in playEntrance() }
         .onReceive(NotificationCenter.default.publisher(for: .headroomCommand)) { note in
@@ -545,6 +549,11 @@ private struct SettingsMenu: View {
                         }
                     ))
                 }
+            }
+            Picker("Style", selection: Binding(get: { store.style }, set: { s in
+                withAnimation(.smooth(duration: 0.3)) { store.style = s }
+            })) {
+                ForEach(PanelStyle.allCases) { Text($0.title).tag($0) }
             }
             Toggle("Launch at login", isOn: Binding(
                 get: { launchAtLogin },

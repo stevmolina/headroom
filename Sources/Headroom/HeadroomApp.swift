@@ -51,6 +51,8 @@ final class StatusController: NSObject {
     /// When the panel last closed. The click that closes it from outside can
     /// also reach toggle(); within a moment of closing, that click is ignored.
     private var closedAt = Date.distantPast
+    /// The panel content's own height, reported by the view.
+    private var contentHeight: CGFloat = PanelSize.height
 
     init(store: UsageStore) {
         self.store = store
@@ -74,6 +76,9 @@ final class StatusController: NSObject {
                 name: NSNotification.Name("dev.stevmolina.headroom.automation"), object: nil)
         }
         NotificationCenter.default.addObserver(
+            self, selector: #selector(contentHeightChanged(_:)),
+            name: .headroomPanelHeight, object: nil)
+        NotificationCenter.default.addObserver(
             self, selector: #selector(appearanceChanged),
             name: NSNotification.Name("AppleInterfaceThemeChangedNotification"), object: nil)
         DistributedNotificationCenter.default().addObserver(
@@ -82,6 +87,20 @@ final class StatusController: NSObject {
     }
 
     @objc private func appearanceChanged() { drawPill() }
+
+    /// Fits the open panel to its content, keeping the top edge under the pill.
+    @objc private func contentHeightChanged(_ note: Notification) {
+        guard let h = note.object as? CGFloat, h > 40, abs(h - contentHeight) > 0.5 else { return }
+        contentHeight = h
+        guard let panel, isOpen else { return }
+        let screen = panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
+        let height = min(h, PanelSize.height, max(320, screen.height - 16))
+        var frame = panel.frame
+        let top = frame.maxY
+        frame.size.height = height
+        frame.origin.y = top - height
+        panel.setFrame(frame, display: true, animate: false)
+    }
 
     /// Redraws the pill whenever the store values it reads change. Only this
     /// function re-arms the observation, so there is exactly one chain.
@@ -134,7 +153,7 @@ final class StatusController: NSObject {
 
         let screen = (buttonWindow.screen ?? NSScreen.main)?.visibleFrame ?? .zero
         // Never taller than the screen can show below the menu bar.
-        let height = min(PanelSize.height, max(320, screen.height - 16))
+        let height = min(contentHeight, PanelSize.height, max(320, screen.height - 16))
         panel.setContentSize(NSSize(width: PanelSize.width, height: height))
         let size = panel.frame.size
         var buttonRect = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
@@ -237,6 +256,8 @@ final class StatusController: NSObject {
 extension Notification.Name {
     static let headroomPanelOpened = Notification.Name("headroomPanelOpened")
     static let headroomPanelClosed = Notification.Name("headroomPanelClosed")
+    /// The panel's content height changed; the window follows, top edge fixed.
+    static let headroomPanelHeight = Notification.Name("headroomPanelHeight")
     /// Automation commands for the panel view: "tab:limits", "tab:today",
     /// "tab:sessions", "session:<index>", "back".
     static let headroomCommand = Notification.Name("headroomCommand")
