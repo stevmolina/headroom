@@ -357,6 +357,13 @@ final class UsageStore {
               let cache = try? JSONDecoder().decode(Cache.self, from: data) else { return }
         usage = cache.usage
         usageFetchedAt = cache.usageFetchedAt
+        // Seed the "last good" cards so a failed first poll after launch
+        // keeps the saved numbers instead of dropping the provider.
+        if let at = cache.usageFetchedAt {
+            for provider in Set(cache.usage.map(\.provider)) {
+                lastGood[provider] = (cache.usage.filter { $0.provider == provider }, at)
+            }
+        }
         sessionsSnapshot = cache.sessions
         sessionsFetchedAt = cache.sessionsFetchedAt
         week = cache.week
