@@ -51,6 +51,8 @@ final class StatusController: NSObject {
     /// When the panel last closed. The click that closes it from outside can
     /// also reach toggle(); within a moment of closing, that click is ignored.
     private var closedAt = Date.distantPast
+    /// The panel content's own height, reported by the view.
+    private var contentHeight: CGFloat = PanelSize.height
 
     init(store: UsageStore) {
         self.store = store
@@ -74,6 +76,9 @@ final class StatusController: NSObject {
                 name: NSNotification.Name("dev.stevmolina.headroom.automation"), object: nil)
         }
         NotificationCenter.default.addObserver(
+            self, selector: #selector(contentHeightChanged(_:)),
+            name: .headroomPanelHeight, object: nil)
+        NotificationCenter.default.addObserver(
             self, selector: #selector(appearanceChanged),
             name: NSNotification.Name("AppleInterfaceThemeChangedNotification"), object: nil)
         DistributedNotificationCenter.default().addObserver(
@@ -82,6 +87,24 @@ final class StatusController: NSObject {
     }
 
     @objc private func appearanceChanged() { drawPill() }
+
+    /// Fits the open panel to its content, keeping the top edge under the pill.
+    @objc private func contentHeightChanged(_ note: Notification) {
+        guard let h = note.object as? CGFloat, h > 40, abs(h - contentHeight) > 0.5 else { return }
+        contentHeight = h
+        guard let panel, isOpen else { return }
+        let screen = panel.screen?.visibleFrame ?? NSScreen.main?.visibleFrame ?? .zero
+        let height = min(h, PanelSize.height, max(320, screen.height - 16))
+        var frame = panel.frame
+        let top = frame.maxY
+        frame.size.height = height
+        frame.origin.y = top - height
+        panel.setFrame(frame, display: true, animate: false)
+        // A view can refuse a height (a minimum size); keep the top edge put anyway.
+        if abs(panel.frame.maxY - top) > 0.5 {
+            panel.setFrameOrigin(NSPoint(x: panel.frame.minX, y: top - panel.frame.height))
+        }
+    }
 
     /// Redraws the pill whenever the store values it reads change. Only this
     /// function re-arms the observation, so there is exactly one chain.
@@ -134,7 +157,7 @@ final class StatusController: NSObject {
 
         let screen = (buttonWindow.screen ?? NSScreen.main)?.visibleFrame ?? .zero
         // Never taller than the screen can show below the menu bar.
-        let height = min(PanelSize.height, max(320, screen.height - 16))
+        let height = min(contentHeight, PanelSize.height, max(320, screen.height - 16))
         panel.setContentSize(NSSize(width: PanelSize.width, height: height))
         let size = panel.frame.size
         var buttonRect = buttonWindow.convertToScreen(button.convert(button.bounds, to: nil))
@@ -208,6 +231,7 @@ final class StatusController: NSObject {
         let hosting = NSHostingView(rootView: root)
         hosting.frame = NSRect(x: 0, y: 0, width: PanelSize.width, height: PanelSize.height)
 
+        hosting.autoresizingMask = [.width, .height]
         let effect = NSVisualEffectView(frame: hosting.frame)
         effect.material = .popover
         effect.state = .active
@@ -218,11 +242,11 @@ final class StatusController: NSObject {
         effect.layer?.masksToBounds = true
         effect.layer?.borderWidth = 0.5
         effect.layer?.borderColor = NSColor.separatorColor.cgColor
-        hosting.autoresizingMask = [.width, .height]
         effect.addSubview(hosting)
+        let container: NSView = effect
 
         let panel = PanelWindow(contentRect: hosting.frame)
-        panel.contentView = effect
+        panel.contentView = container
         panel.onEscape = { [weak self] in self?.close() }
         panel.onResignKey = { [weak self] in
             // A click on the pill itself is handled by toggle(); closing here
@@ -237,8 +261,10 @@ final class StatusController: NSObject {
 extension Notification.Name {
     static let headroomPanelOpened = Notification.Name("headroomPanelOpened")
     static let headroomPanelClosed = Notification.Name("headroomPanelClosed")
-    /// Automation commands for the panel view: "tab:limits", "tab:today",
-    /// "tab:sessions", "session:<index>", "back".
+    /// The panel's content height changed; the window follows, top edge fixed.
+    static let headroomPanelHeight = Notification.Name("headroomPanelHeight")
+    /// Automation commands for the panel view: "page:<name>", "tile:<n>",
+    /// "hover:<key>", "session:<index>", "back".
     static let headroomCommand = Notification.Name("headroomCommand")
 }
 
@@ -309,3 +335,12 @@ enum PillRenderer {
     }
 }
 
+
+/// The colour layer over the panel's blur: 72% window colour, whiter in light
+/// mode so the panel looks crisp.
+enum PanelBackdrop {
+    static let tint: Double = 0.72
+    static let tintColor = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .windowBackgroundColor : .white
+    }
+}

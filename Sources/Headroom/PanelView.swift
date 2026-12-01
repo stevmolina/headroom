@@ -10,7 +10,6 @@ struct PanelView: View {
         selectedID.flatMap { id in store.sessions.first { $0.id == id } }
     }
     @State private var appeared = false
-    @State private var tab: TabsLayout.Tab = .limits
 
     var body: some View {
         VStack(spacing: 0) {
@@ -27,23 +26,21 @@ struct PanelView: View {
                                                 removal: .move(edge: .leading).combined(with: .opacity)))
                 }
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+            .frame(maxWidth: .infinity, alignment: .top)
             .clipped()
         }
         .frame(width: PanelSize.width)
-        .frame(maxHeight: .infinity)
+        .background(Color(nsColor: PanelBackdrop.tintColor).opacity(PanelBackdrop.tint))
+        .fixedSize(horizontal: false, vertical: true)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
+            NotificationCenter.default.post(name: .headroomPanelHeight, object: h)
+        }
+        .frame(maxHeight: .infinity, alignment: .top)
         .onAppear { playEntrance() }
         .onReceive(NotificationCenter.default.publisher(for: .headroomPanelOpened)) { _ in playEntrance() }
         .onReceive(NotificationCenter.default.publisher(for: .headroomCommand)) { note in
             let command = note.object as? String ?? ""
             if command == "back" { withAnimation(.smooth(duration: 0.32)) { selectedID = nil } }
-            if command.hasPrefix("tab:"),
-               let t = TabsLayout.Tab.allCases.first(where: { $0.rawValue.lowercased() == command.dropFirst(4) }) {
-                withAnimation(.smooth(duration: 0.25)) {
-                    selectedID = nil
-                    tab = t
-                }
-            }
             if command.hasPrefix("session:"), let i = Int(command.dropFirst(8)), store.sessions.indices.contains(i) {
                 open(store.sessions[i])
             }
@@ -60,7 +57,7 @@ struct PanelView: View {
         VStack(spacing: 0) {
             header
             Rectangle().fill(Theme.hairline).frame(height: 1)
-            TabsLayout(appeared: appeared, onSelect: open, tab: $tab)
+            PanelBody(appeared: appeared, onSelect: open)
             if let error = store.lastError {
                 Rectangle().fill(Theme.hairline).frame(height: 1)
                 HStack(spacing: 6) {
@@ -119,234 +116,6 @@ struct PanelView: View {
         if store.usageFetchedAt == nil && store.isRefreshingUsage { return "Reading tokscale…" }
         let age = Fmt.age(store.usageFetchedAt, now: store.now)
         return "Updated \(age)" + (store.isRefreshingUsage ? " · refreshing" : "")
-    }
-}
-
-// MARK: - Limits
-
-struct LimitsSection: View {
-    @Environment(UsageStore.self) private var store
-    /// Off inside a tab whose name already says it.
-    var showsTitle = true
-    var appeared: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            SectionHeader(title: showsTitle ? "Limits" : "", trailing: "% left · resets")
-            if store.limitGroups.isEmpty {
-                Placeholder(text: store.isRefreshingUsage ? "Reading quotas…" : "No quota data yet")
-            }
-            ForEach(store.limitGroups) { group in
-                VStack(alignment: .leading, spacing: 6) {
-                    HStack(spacing: 8) {
-                        MonogramView(name: group.provider)
-                        Text(group.provider)
-                            .font(.system(size: 12.5, weight: .medium))
-                        if let sub = group.group {
-                            Text(sub)
-                                .font(.system(size: 12.5))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 4)
-                        if let plan = group.plan {
-                            Text(plan)
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.tertiary)
-                        }
-                    }
-                    ForEach(group.rows) { row in
-                        LimitRowView(row: row, now: store.now, appeared: appeared)
-                    }
-                }
-            }
-        }
-    }
-}
-
-private struct LimitRowView: View {
-    var row: LimitRow
-    var now: Date
-    var appeared: Bool
-
-    var body: some View {
-        let level = Level(remaining: row.remaining)
-        VStack(alignment: .leading, spacing: 3) {
-            HStack(spacing: 10) {
-                Text(row.metric)
-                    .font(.system(size: 11.5))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .frame(width: 52, alignment: .leading)
-                QuotaBar(remaining: row.remaining, level: level, animateIn: appeared)
-                Text(Fmt.percent(row.remaining))
-                    .font(.system(size: 11.5, weight: .medium))
-                    .monospacedDigit()
-                    .foregroundStyle(Theme.text(for: level))
-                    .contentTransition(.numericText(value: row.remaining))
-                    .frame(width: 36, alignment: .trailing)
-                Text(row.resetsAt.map { Fmt.reset($0, now: now) } ?? "")
-                    .font(.system(size: 10.5))
-                    .monospacedDigit()
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
-                    .frame(width: 62, alignment: .trailing)
-                    .help(row.resetsAt.map { "Resets \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "")
-            }
-            if let out = row.runsOutIn, out < 24 * 3600 || level != .normal {
-                Text("Runs out in \(Fmt.about(out)), before the reset")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(level == .normal ? Theme.amber : Theme.text(for: level))
-                    .padding(.leading, 62)
-            }
-        }
-        .padding(.leading, 28)
-    }
-}
-
-// MARK: - Now
-
-struct NowSection: View {
-    @Environment(UsageStore.self) private var store
-    var onSelect: (SessionRow) -> Void
-
-    var body: some View {
-        let live = store.liveSessions
-        VStack(alignment: .leading, spacing: 8) {
-            SectionHeader(title: "Now", trailing: live.isEmpty ? nil : "\(live.count) running")
-            if live.isEmpty {
-                Placeholder(text: "No agent is working right now")
-            }
-            ForEach(live) { s in
-                Button { onSelect(s) } label: {
-                    HStack(spacing: 8) {
-                        LiveDot()
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(Redact.project(s.projectName))
-                                .font(.system(size: 12.5, weight: .medium))
-                                .lineLimit(1)
-                            Text("\(Fmt.client(s.client)) · \(Fmt.model(s.primaryModel))")
-                                .font(.system(size: 10.5))
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 6)
-                        VStack(alignment: .trailing, spacing: 1) {
-                            Text(Fmt.money(s.cost))
-                                .font(.system(size: 12, weight: .medium))
-                                .monospacedDigit()
-                                .contentTransition(.numericText(value: s.cost))
-                            Text(Fmt.duration(store.now.timeIntervalSince(s.firstActive)))
-                                .font(.system(size: 10.5))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.vertical, 4)
-                    .hoverRow()
-                }
-                .buttonStyle(.plain)
-            }
-        }
-    }
-}
-
-// MARK: - Today
-
-struct TodaySection: View {
-    @Environment(UsageStore.self) private var store
-    /// Off inside a tab whose name already says it.
-    var showsTitle = true
-    var appeared: Bool
-
-    var body: some View {
-        let today = store.today
-        VStack(alignment: .leading, spacing: 10) {
-            SectionHeader(title: showsTitle ? "Today" : "", trailing: store.weekFetchedAt.map { "as of " + Fmt.clock($0) })
-            HStack(alignment: .bottom) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(Fmt.money(today?.totals.cost ?? 0))
-                        .font(.system(size: 26, weight: .semibold))
-                        .monospacedDigit()
-                        .contentTransition(.numericText(value: today?.totals.cost ?? 0))
-                    Text(verbatim: "\(Fmt.tokens(today?.totals.tokens ?? 0)) tokens · \(Fmt.count(today?.totals.messages ?? 0)) messages")
-                        .font(.system(size: 11))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-                Spacer()
-                WeekBars(series: store.weekSeries, animateIn: appeared)
-            }
-            if let top = store.topModelToday {
-                HStack(spacing: 6) {
-                    Text("Top model")
-                        .foregroundStyle(.secondary)
-                    Text(Fmt.model(top.model))
-                        .fontWeight(.medium)
-                    Spacer()
-                    Text(Fmt.money(top.cost))
-                        .monospacedDigit()
-                        .foregroundStyle(.secondary)
-                }
-                .font(.system(size: 11.5))
-                .padding(.vertical, 7)
-                .padding(.horizontal, 10)
-                .background(
-                    RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.04))
-                )
-            }
-        }
-    }
-}
-
-// MARK: - Sessions
-
-struct SessionsSection: View {
-    @Environment(UsageStore.self) private var store
-    /// Off inside a tab whose name already says it.
-    var showsTitle = true
-    var onSelect: (SessionRow) -> Void
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            SectionHeader(title: showsTitle ? "Sessions" : "", trailing: store.sessions.isEmpty ? nil : "\(store.sessions.count) today")
-                .padding(.bottom, 4)
-            if store.sessions.isEmpty {
-                Placeholder(text: store.isRefreshingSessions ? "Reading sessions…" : "No sessions today")
-            }
-            ForEach(store.sessions) { s in
-                Button { onSelect(s) } label: {
-                    HStack(spacing: 8) {
-                        MonogramView(name: s.client, size: 18)
-                        VStack(alignment: .leading, spacing: 1) {
-                            Text(Redact.project(s.projectName))
-                                .font(.system(size: 12))
-                                .lineLimit(1)
-                            Text("\(Fmt.model(s.primaryModel)) · \(Fmt.clock(s.firstActive))")
-                                .font(.system(size: 10.5))
-                                .monospacedDigit()
-                                .foregroundStyle(.secondary)
-                                .lineLimit(1)
-                        }
-                        Spacer(minLength: 6)
-                        Text(Fmt.duration(s.duration))
-                            .font(.system(size: 11))
-                            .monospacedDigit()
-                            .foregroundStyle(.secondary)
-                        Text(Fmt.money(s.cost))
-                            .font(.system(size: 12, weight: .medium))
-                            .monospacedDigit()
-                            .frame(minWidth: 52, alignment: .trailing)
-                        Image(systemName: "chevron.right")
-                            .font(.system(size: 9, weight: .semibold))
-                            .foregroundStyle(.tertiary)
-                    }
-                    .padding(.vertical, 5)
-                    .hoverRow()
-                }
-                .buttonStyle(.plain)
-            }
-        }
     }
 }
 

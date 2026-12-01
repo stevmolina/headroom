@@ -56,6 +56,31 @@ final class HeadroomTests: XCTestCase {
         XCTAssertEqual(out! / 3600, 1.0, accuracy: 0.05)
     }
 
+    /// A busy half hour must not forecast the whole week: 4% to 12% in 47 min,
+    /// with 88% left and 6 days to go, used to say "runs out in about 5h".
+    func testWeeklyIgnoresShortBurst() {
+        let now = Date()
+        let reset = now.addingTimeInterval(154 * 3600)
+        var h = QuotaHistory()
+        h.record(id: "w", sample: .init(at: now.addingTimeInterval(-47 * 60), used: 4, resetsAt: reset))
+        let out = Burn.runsOutIn(metricId: "w", label: "Weekly", used: 12, resetsAt: reset, history: h, now: now)
+        XCTAssertNil(out)
+    }
+
+    func testPaceIsShareOfWindowLeft() {
+        let now = Date()
+        let pace = Burn.pace(label: "5h", resetsAt: now.addingTimeInterval(3600), now: now)
+        XCTAssertEqual(pace!, 20, accuracy: 0.01)
+        XCTAssertNil(Burn.pace(label: "mystery", resetsAt: now.addingTimeInterval(3600), now: now))
+    }
+
+    func testProblemsKeepOnlySkippedProvidersOnce() {
+        let line = #"TOKSCALE_DIAGNOSTICS [{"provider":"Claude","message":"rate-limited","disposition":"showing cached usage"},{"provider":"Cursor","message":"Cursor refresh token was rejected. Sign in again in Cursor.","disposition":"skipped"},{"provider":"Grok Bot","message":"Cursor refresh token was rejected. Sign in again in Cursor.","disposition":"skipped"}]"#
+        let problems = ProviderProblem.parse(stderr: Data(("noise\n" + line + "\n").utf8))
+        XCTAssertEqual(problems.map(\.provider), ["Cursor"])
+        XCTAssertEqual(problems.first?.fix, "Signed out. Run cursor-agent login in a terminal.")
+    }
+
     func testPercentMatchesTokscaleRounding() {
         XCTAssertEqual(Fmt.percent(47.85885), "48%")
         XCTAssertEqual(Fmt.percent(1.3384), "1%")

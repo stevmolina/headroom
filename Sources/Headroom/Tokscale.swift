@@ -49,8 +49,18 @@ struct Tokscale: Sendable {
         return nil
     }
 
-    func usage() async throws -> [ProviderUsage] {
-        try await decode([ProviderUsage].self, args: ["usage", "--json"], timeout: 45)
+    /// The providers' limits, plus the providers that failed and why. Only a
+    /// tokscale with opt-in diagnostics reports failures; older ones give none.
+    func usage() async throws -> (cards: [ProviderUsage], problems: [ProviderProblem]) {
+        let args = ["usage", "--json"]
+        let (out, err) = try await runCapturing(args, timeout: 75, env: ["TOKSCALE_DIAGNOSTICS_JSON": "1"])
+        let cards: [ProviderUsage]
+        do {
+            cards = try Self.decoder.decode([ProviderUsage].self, from: out)
+        } catch {
+            throw Failure.decode("usage", String(describing: error).prefix(200).description)
+        }
+        return (cards, ProviderProblem.parse(stderr: err))
     }
 
     func sessionsToday() async throws -> SessionsReport {
@@ -73,23 +83,35 @@ struct Tokscale: Sendable {
     }
 
     func run(_ args: [String], timeout: TimeInterval) async throws -> Data {
+        try await runCapturing(args, timeout: timeout).out
+    }
+
+    /// Runs and returns both stdout and stderr.
+    func runCapturing(_ args: [String], timeout: TimeInterval,
+                      env: [String: String] = [:]) async throws -> (out: Data, err: Data) {
         let executable = self.executable
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
-                continuation.resume(with: Self.runBlocking(executable, args, timeout: timeout))
+                continuation.resume(with: Self.runBlocking(executable, args, timeout: timeout, extraEnv: env))
             }
         }
     }
 
     /// Runs one process to completion or to its deadline. Always returns, even
     /// when the process ignores SIGTERM or a grandchild keeps a pipe open.
-    private static func runBlocking(_ executable: URL, _ args: [String], timeout: TimeInterval) -> Result<Data, Error> {
+    static func runBlocking(_ executable: URL, _ args: [String], timeout: TimeInterval,
+                            extraEnv: [String: String] = [:]) -> Result<(out: Data, err: Data), Error> {
         let command = args.first ?? ""
         let process = Process()
         process.executableURL = executable
         process.arguments = args
         var env = ProcessInfo.processInfo.environment
         env["NO_COLOR"] = "1"
+        // A menu bar app starts with a bare PATH; tools tokscale runs (agy) live here.
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        env["PATH"] = ["\(home)/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", env["PATH"] ?? "/usr/bin:/bin"]
+            .joined(separator: ":")
+        for (k, v) in extraEnv { env[k] = v }
         process.environment = env
         let out = Pipe()
         let err = Pipe()
@@ -146,7 +168,7 @@ struct Tokscale: Sendable {
         if process.terminationStatus != 0 {
             return .failure(Failure.exit(process.terminationStatus, String(decoding: buffers.err, as: UTF8.self)))
         }
-        return .success(buffers.out)
+        return .success((buffers.out, buffers.err))
     }
 
     /// Output collected by the reader threads.

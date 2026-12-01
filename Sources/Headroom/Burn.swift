@@ -65,7 +65,12 @@ enum Burn {
     /// window). Falls back to the average pace since the window opened.
     static func rate(metricId: String, label: String, used: Double, resetsAt: Date?,
                      history: QuotaHistory, now: Date) -> Double? {
-        if let past = history.samples[metricId]?.last(where: { s in
+        // A long window (weekly) reads only the average pace since it opened:
+        // half an hour of busy agents says nothing about the rest of the week,
+        // and extrapolating it showed "runs out in 5h" with 89% left.
+        let window = windowLength(label: label)
+        let shortWindow = (window ?? 0) <= 86400
+        if shortWindow, let past = history.samples[metricId]?.last(where: { s in
             let age = now.timeIntervalSince(s.at)
             return age >= 15 * 60 && age <= 90 * 60 && sameWindow(s.resetsAt, resetsAt)
         }) {
@@ -75,7 +80,7 @@ enum Burn {
             return du > 0 ? du / dt : nil
         }
 
-        guard let resetsAt, let window = windowLength(label: label) else { return nil }
+        guard let resetsAt, let window else { return nil }
         let elapsed = window - resetsAt.timeIntervalSince(now)
         // Early in a window one busy hour looks like a runaway pace; wait
         // until a tenth of the window (at least 30 minutes) has passed.
@@ -93,6 +98,16 @@ enum Burn {
         let toEmpty = remaining / r
         let toReset = resetsAt.timeIntervalSince(now)
         return toEmpty < toReset ? toEmpty : nil
+    }
+
+    /// The share of the window's time still to come, 0 to 100. At an even pace
+    /// you would have this much of the quota left; less left means you are
+    /// spending faster than the window allows. Nil when the window is unknown.
+    static func pace(label: String, resetsAt: Date?, now: Date) -> Double? {
+        guard let resetsAt, let window = windowLength(label: label) else { return nil }
+        let left = resetsAt.timeIntervalSince(now)
+        guard left > 0, left <= window * 1.05 else { return nil }
+        return min(100, left / window * 100)
     }
 
     private static func sameWindow(_ a: Date?, _ b: Date?) -> Bool {

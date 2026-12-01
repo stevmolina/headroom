@@ -70,29 +70,6 @@ struct MonogramView: View {
     }
 }
 
-// MARK: - Bar
-
-/// A thin quota bar that eases to its value.
-struct QuotaBar: View {
-    var remaining: Double
-    var level: Level
-    var animateIn: Bool
-
-    var body: some View {
-        GeometryReader { geo in
-            ZStack(alignment: .leading) {
-                Capsule().fill(Theme.track)
-                Capsule()
-                    .fill(Theme.color(for: level))
-                    .frame(width: max(2, geo.size.width * CGFloat(animateIn ? remaining / 100 : 0)))
-            }
-        }
-        .frame(height: 4)
-        .animation(.spring(response: 0.7, dampingFraction: 0.86), value: animateIn)
-        .animation(.spring(response: 0.7, dampingFraction: 0.86), value: remaining)
-    }
-}
-
 // MARK: - Ring
 
 /// The ring used in the menu bar pill: the arc shows how much is left.
@@ -109,44 +86,6 @@ struct RingView: View {
                 .stroke(color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
                 .rotationEffect(.degrees(-90))
         }
-    }
-}
-
-// MARK: - Sparkline
-
-/// Seven small day bars, today last and emphasised.
-struct WeekBars: View {
-    var series: [(date: Date, cost: Double)]
-    var animateIn: Bool
-
-    private static let weekday: DateFormatter = {
-        let f = DateFormatter()
-        f.setLocalizedDateFormatFromTemplate("EEEEE")
-        return f
-    }()
-
-    var body: some View {
-        let maxCost = max(series.map(\.cost).max() ?? 1, 0.01)
-        HStack(alignment: .bottom, spacing: 5) {
-            ForEach(Array(series.enumerated()), id: \.offset) { index, day in
-                let isToday = index == series.count - 1
-                VStack(spacing: 4) {
-                    ZStack(alignment: .bottom) {
-                        RoundedRectangle(cornerRadius: 2, style: .continuous)
-                            .fill(Theme.track.opacity(0.6))
-                        RoundedRectangle(cornerRadius: 2, style: .continuous)
-                            .fill(isToday ? Color.primary.opacity(0.75) : Color.primary.opacity(0.28))
-                            .frame(height: max(2, 34 * CGFloat(animateIn ? day.cost / maxCost : 0)))
-                    }
-                    .frame(width: 9, height: 34)
-                    Text(Self.weekday.string(from: day.date))
-                        .font(.system(size: 8.5, weight: isToday ? .semibold : .regular))
-                        .foregroundStyle(isToday ? .secondary : .tertiary)
-                }
-                .help("\(Fmt.money(day.cost))")
-            }
-        }
-        .animation(.spring(response: 0.8, dampingFraction: 0.85).delay(0.05), value: animateIn)
     }
 }
 

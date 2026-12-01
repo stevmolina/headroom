@@ -10,6 +10,20 @@ struct LimitRow: Identifiable, Hashable {
     var used: Double
     var resetsAt: Date?
     var runsOutIn: TimeInterval?
+    /// Percent of the window's time still to come: where the bar would end at an even pace.
+    var pace: Double?
+    /// Raw label from tokscale ("5h", "Session", "Weekly"), for the window length.
+    var rawLabel: String = ""
+
+    /// The run-out time worth a warning: within a day, or once the limit is low.
+    /// "Runs out in 4d" on a healthy weekly limit is noise.
+    var warning: TimeInterval? {
+        guard let runsOutIn, runsOutIn < 24 * 3600 || Level(remaining: remaining) != .normal else { return nil }
+        return runsOutIn
+    }
+
+    /// Left less than the even-pace share: spending faster than the window allows.
+    var behindPace: Bool { pace.map { remaining < $0 - 2 } ?? false }
 }
 
 /// A provider block in the Limits section.
@@ -19,6 +33,8 @@ struct LimitGroup: Identifiable, Hashable {
     var group: String?
     var plan: String?
     var rows: [LimitRow]
+    /// Free full resets the provider has granted (Codex), when any.
+    var freeResets: Int = 0
 
     var title: String {
         guard let group else { return provider }
@@ -56,6 +72,14 @@ final class UsageStore {
     private(set) var usageFetchedAt: Date?
     private(set) var sessionsFetchedAt: Date?
     private(set) var weekFetchedAt: Date?
+
+    /// Providers that are set up but gave no reading, with what to do.
+    private(set) var problems: [ProviderProblem] = []
+    /// The last Muse reading; Muse is asked at most every three minutes.
+    private var museResult: Result<ProviderUsage, ProviderProblem>?
+    private var museFetchedAt: Date?
+    /// Each provider's last cards and when they came, to ride out one failed poll.
+    private var lastGood: [String: (cards: [ProviderUsage], at: Date)] = [:]
 
     private(set) var isRefreshingUsage = false
     private(set) var isRefreshingSessions = false
@@ -135,10 +159,36 @@ final class UsageStore {
         Task {
             defer { isRefreshingUsage = false }
             do {
-                let fresh = try await tokscale.usage()
+                let askMuse = (museFetchedAt.map { Date().timeIntervalSince($0) } ?? .infinity) > 170
+                let museTask: Task<Result<ProviderUsage, ProviderProblem>?, Never>? =
+                    askMuse ? Task.detached { await Muse.read() } : nil
+                let reading = try await tokscale.usage()
+                if let museTask {
+                    museResult = await museTask.value
+                    museFetchedAt = Date()
+                }
+                var fresh = reading.cards
+                var found = reading.problems
+                switch museResult {
+                case .success(let card): fresh.append(card)
+                case .failure(let problem): found.append(problem)
+                case nil: break
+                }
                 let at = Date()
+                // One failed poll (a slow reply, a busy lock) should not make a
+                // provider vanish: keep its last cards for 15 minutes.
+                for problem in found where !fresh.contains(where: { $0.provider == problem.provider }) {
+                    if let kept = lastGood[problem.provider], at.timeIntervalSince(kept.at) < 15 * 60 {
+                        fresh += kept.cards
+                    }
+                }
+                found.removeAll { p in fresh.contains { $0.provider == p.provider } }
+                for provider in Set(reading.cards.map(\.provider)) {
+                    lastGood[provider] = (reading.cards.filter { $0.provider == provider }, at)
+                }
                 withAnimation(.smooth(duration: 0.6)) {
                     usage = fresh
+                    problems = found
                     usageFetchedAt = at
                 }
                 history.record(fresh, at: at)
@@ -192,10 +242,13 @@ final class UsageStore {
                     remaining: m.remainingPercent,
                     used: m.usedPercent,
                     resetsAt: m.resetsAt,
-                    runsOutIn: forecast(rowId: rowId, metric: m)
+                    runsOutIn: forecast(rowId: rowId, metric: m),
+                    pace: Burn.pace(label: m.label, resetsAt: m.resetsAt, now: now),
+                    rawLabel: m.label
                 )
             }
-            return LimitGroup(id: id, provider: card.provider, group: group, plan: card.plan, rows: rows)
+            return LimitGroup(id: id, provider: card.provider, group: group, plan: card.plan, rows: rows,
+                              freeResets: card.resetCredits?.availableCount ?? 0)
         }
     }
 
@@ -231,6 +284,7 @@ final class UsageStore {
         switch label.lowercased() {
         case "5h": return "5 hour"
         case "weekly": return "Weekly"
+        case "session": return "Session"
         default: return label.prefix(1).uppercased() + label.dropFirst()
         }
     }
@@ -298,6 +352,13 @@ final class UsageStore {
               let cache = try? JSONDecoder().decode(Cache.self, from: data) else { return }
         usage = cache.usage
         usageFetchedAt = cache.usageFetchedAt
+        // Seed the "last good" cards so a failed first poll after launch
+        // keeps the saved numbers instead of dropping the provider.
+        if let at = cache.usageFetchedAt {
+            for provider in Set(cache.usage.map(\.provider)) {
+                lastGood[provider] = (cache.usage.filter { $0.provider == provider }, at)
+            }
+        }
         sessionsSnapshot = cache.sessions
         sessionsFetchedAt = cache.sessionsFetchedAt
         week = cache.week

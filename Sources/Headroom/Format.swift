@@ -94,6 +94,14 @@ enum Fmt {
         return resetFormatter.string(from: date)
     }
 
+    /// "in 3h 12m" when close, "Fri 3 PM" further out, for use in a sentence.
+    static func resetPhrase(_ date: Date, now: Date) -> String {
+        let t = date.timeIntervalSince(now)
+        if t <= 0 { return "now" }
+        if t < 20 * 3600 { return "in " + duration(t) }
+        return resetFormatter.string(from: date)
+    }
+
     static func age(_ date: Date?, now: Date) -> String {
         guard let date else { return "never" }
         let t = now.timeIntervalSince(date)
