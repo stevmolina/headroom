@@ -1,15 +1,149 @@
 import SwiftUI
 
-/// Rings · Providers dashboard: one ring tile per provider, limits joined with today's spend.
+// Rings · Providers dashboard. Three pages under one pill bar:
+// Providers (a ring tile per provider, its limits next to today's spend),
+// Spend (a donut by model, spend by tool, the last 7 days) and Agents
+// (running now, then today's sessions by tool). Hovering shows details;
+// clicking a tile opens it; clicking a session opens its page.
+
+/// What the pointer rests on, shared so the dashboard can lift that row above
+/// its neighbours. Automation sets it too ("hover:limit:0:1", "hover:week:3").
+@MainActor @Observable
+final class ProvidersHover {
+    static let shared = ProvidersHover()
+    var key: String?
+    /// Set by automation; real hovers never clear it.
+    var forced: String?
+
+    func isOn(_ k: String) -> Bool { (forced ?? key) == k }
+
+    private var pending: DispatchWorkItem?
+
+    /// Tooltips wait a moment so a pointer passing through does not flash them.
+    func enter(_ k: String, delay: Double = 0.25) {
+        pending?.cancel()
+        let work = DispatchWorkItem { [weak self] in
+            withAnimation(.easeOut(duration: 0.14)) { self?.key = k }
+        }
+        pending = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+    }
+
+    func leave(_ k: String) {
+        pending?.cancel()
+        if key == k { withAnimation(.easeOut(duration: 0.12)) { key = nil } }
+    }
+}
+
+enum ProvidersPage: String, CaseIterable {
+    case providers = "Providers", spend = "Spend", agents = "Agents"
+}
+
 struct DashProviders: View {
     @Environment(UsageStore.self) private var store
     var appeared: Bool
     var onSelect: (SessionRow) -> Void
+
+    @State private var page: ProvidersPage = ProcessInfo.processInfo.environment["HEADROOM_DASHTAB"]
+        .flatMap { v in ProvidersPage.allCases.first { $0.rawValue.lowercased() == v } } ?? .providers
     /// Screenshot helper: `HEADROOM_OPEN_TILE=1` opens the first tile.
     @State private var open: String? = ProcessInfo.processInfo.environment["HEADROOM_OPEN_TILE"] != nil ? "__first__" : nil
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ProvidersBar(page: $page, today: store.today?.totals.cost)
+            Group {
+                switch page {
+                case .providers: ProvidersPageView(appeared: appeared, onSelect: onSelect, open: $open)
+                case .spend: ProvidersSpend(appeared: appeared)
+                case .agents: ProvidersAgents(onSelect: onSelect)
+                }
+            }
+            .id(page)
+            .transition(.opacity)
+        }
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .animation(.smooth(duration: 0.25), value: page)
+        .onReceive(NotificationCenter.default.publisher(for: .headroomCommand)) { note in
+            command(note.object as? String ?? "")
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .headroomPanelClosed)) { _ in
+            ProvidersHover.shared.key = nil
+        }
+    }
+
+    /// Automation: "page:spend", "tile:1", "tile:none", "hover:week:3", "hover:none".
+    private func command(_ c: String) {
+        if c.hasPrefix("page:"), let p = ProvidersPage.allCases.first(where: { $0.rawValue.lowercased() == c.dropFirst(5) }) {
+            withAnimation(.smooth(duration: 0.25)) { page = p }
+        } else if c.hasPrefix("tile:") {
+            let arg = String(c.dropFirst(5))
+            let groups = store.limitGroups
+            withAnimation(.smooth(duration: 0.3)) {
+                open = Int(arg).flatMap { groups.indices.contains($0) ? groups[$0].id : nil }
+            }
+        } else if c.hasPrefix("hover:") {
+            let arg = String(c.dropFirst(6))
+            withAnimation(.easeOut(duration: 0.14)) { ProvidersHover.shared.forced = arg == "none" ? nil : arg }
+        }
+    }
+}
+
+// MARK: - Pill bar
+
+fileprivate struct ProvidersBar: View {
+    @Binding var page: ProvidersPage
+    var today: Double?
+    @Namespace private var ns
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(ProvidersPage.allCases, id: \.self) { p in
+                let on = p == page
+                Button {
+                    withAnimation(.smooth(duration: 0.25)) { page = p }
+                } label: {
+                    Text(p.rawValue)
+                        .font(.system(size: 12, weight: on ? .semibold : .medium))
+                        .foregroundStyle(on ? .primary : .secondary)
+                        .padding(.horizontal, 11)
+                        .padding(.vertical, 5)
+                        .background {
+                            if on {
+                                Capsule().fill(Color.primary.opacity(0.08))
+                                    .matchedGeometryEffect(id: "providers-page", in: ns)
+                            }
+                        }
+                        .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+            }
+            Spacer(minLength: 0)
+            if let today {
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    Text(Fmt.money(today))
+                        .font(.system(size: 12, weight: .semibold))
+                        .monospacedDigit()
+                        .contentTransition(.numericText(value: today))
+                    Text("today").font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                }
+            }
+        }
+    }
+}
+
+// MARK: - Providers page
+
+fileprivate struct ProvidersPageView: View {
+    @Environment(UsageStore.self) private var store
+    var appeared: Bool
+    var onSelect: (SessionRow) -> Void
+    @Binding var open: String?
+    private let hover = ProvidersHover.shared
+
+    var body: some View {
         let groups = store.limitGroups
+        let rows = layoutRows(groups)
         VStack(alignment: .leading, spacing: 12) {
             if groups.isEmpty {
                 Placeholder(text: store.isRefreshingUsage ? "Reading quotas…" : "No quota data yet")
@@ -23,43 +157,58 @@ struct DashProviders: View {
                 .foregroundStyle(Theme.amber)
             }
             VStack(spacing: 8) {
-                ForEach(Array(layoutRows(groups).enumerated()), id: \.offset) { _, row in
-                    if row.count == 1, row[0].id == open {
-                        tile(row[0])
-                    } else {
-                        HStack(alignment: .top, spacing: 8) {
-                            ForEach(row) { g in tile(g) }
-                            if row.count == 1 { Color.clear.frame(maxWidth: .infinity, maxHeight: 0) }
+                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                    Group {
+                        if row.count == 1, row[0].group.id == open {
+                            tile(row[0], side: .leading)
+                        } else {
+                            HStack(alignment: .top, spacing: 8) {
+                                ForEach(Array(row.enumerated()), id: \.element.group.id) { i, item in
+                                    tile(item, side: i == 0 ? .leading : .trailing)
+                                        .zIndex(holdsHover(item.index) ? 1 : 0)
+                                }
+                                if row.count == 1 { Color.clear.frame(maxWidth: .infinity, maxHeight: 0) }
+                            }
                         }
                     }
+                    .zIndex(row.contains { holdsHover($0.index) } ? 1 : 0)
                 }
             }
             ProblemRows()
         }
         .animation(.smooth(duration: 0.3), value: open)
-        .onChange(of: store.limitGroups.first?.id) { _, first in
-            if open == "__first__", let first { open = first }
-        }
+        .onAppear { openFirstIfAsked() }
+        .onChange(of: store.limitGroups.first?.id) { _, _ in openFirstIfAsked() }
     }
 
-    private func tile(_ g: LimitGroup) -> some View {
-        ProvidersTile(group: g, sessions: sessions(for: g), now: store.now, appeared: appeared,
-                      expanded: open == g.id, onSelect: onSelect) {
+    private func openFirstIfAsked() {
+        if open == "__first__", let first = store.limitGroups.first?.id { open = first }
+    }
+
+    /// A tile whose limit tooltip is showing sits above the tiles below it.
+    private func holdsHover(_ index: Int) -> Bool {
+        (hover.forced ?? hover.key)?.hasPrefix("limit:\(index):") == true
+    }
+
+    private func tile(_ item: (index: Int, group: LimitGroup), side: HorizontalAlignment) -> some View {
+        let g = item.group
+        return ProvidersTile(index: item.index, group: g, sessions: sessions(for: g), now: store.now,
+                             appeared: appeared, expanded: open == g.id, side: side, onSelect: onSelect) {
             open = open == g.id ? nil : g.id
         }
         .frame(maxWidth: .infinity)
     }
 
     /// Pairs of tiles; the open one sits alone on a full-width row.
-    private func layoutRows(_ groups: [LimitGroup]) -> [[LimitGroup]] {
-        var rows: [[LimitGroup]] = []
-        var pending: [LimitGroup] = []
-        for g in groups {
+    private func layoutRows(_ groups: [LimitGroup]) -> [[(index: Int, group: LimitGroup)]] {
+        var rows: [[(index: Int, group: LimitGroup)]] = []
+        var pending: [(index: Int, group: LimitGroup)] = []
+        for (i, g) in groups.enumerated() {
             if g.id == open {
                 if !pending.isEmpty { rows.append(pending); pending = [] }
-                rows.append([g])
+                rows.append([(i, g)])
             } else {
-                pending.append(g)
+                pending.append((i, g))
                 if pending.count == 2 { rows.append(pending); pending = [] }
             }
         }
@@ -95,22 +244,30 @@ struct DashProviders: View {
 }
 
 fileprivate struct ProvidersTile: View {
+    var index: Int
     var group: LimitGroup
     var sessions: [SessionRow]
     var now: Date
     var appeared: Bool
     var expanded: Bool
+    var side: HorizontalAlignment
     var onSelect: (SessionRow) -> Void
     var toggle: () -> Void
     @State private var hovering = false
+    private let hover = ProvidersHover.shared
 
     private var spend: Double { sessions.reduce(0) { $0 + $1.cost } }
+    private var tileKey: String { "tile:\(index)" }
+    private var lit: Bool { hovering || hover.isOn(tileKey) || expanded }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
-            VStack(spacing: 4) {
-                ForEach(group.rows) { row in limitLine(row) }
+            if !expanded {
+                VStack(spacing: 4) {
+                    ForEach(Array(group.rows.enumerated()), id: \.element.id) { i, row in limitLine(row, i) }
+                }
+                .zIndex((hover.forced ?? hover.key)?.hasPrefix("limit:\(index):") == true ? 1 : 0)
             }
             Rectangle().fill(Theme.hairline).frame(height: 1)
             stats
@@ -120,7 +277,11 @@ fileprivate struct ProvidersTile: View {
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.primary.opacity(hovering ? 0.07 : 0.045))
+                .fill(Color.primary.opacity(lit ? 0.07 : 0.045))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .strokeBorder(Color.primary.opacity(lit ? 0.08 : 0), lineWidth: 1)
         )
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .onTapGesture { toggle() }
@@ -131,11 +292,11 @@ fileprivate struct ProvidersTile: View {
     }
 
     private var header: some View {
-        HStack(spacing: 9) {
-            ProviderRings(group: group, size: 52, stroke: 4, logo: 18, animateIn: appeared)
+        HStack(alignment: .top, spacing: 9) {
+            ProviderRings(group: group, size: expanded ? 64 : 52, stroke: 4, logo: expanded ? 22 : 18, animateIn: appeared)
             VStack(alignment: .leading, spacing: 1) {
                 Text(group.provider)
-                    .font(.system(size: 12.5, weight: .semibold))
+                    .font(.system(size: expanded ? 14 : 12.5, weight: .semibold))
                     .lineLimit(1)
                 Text([group.group, group.plan].compactMap { $0 }.joined(separator: " · "))
                     .font(.system(size: 10))
@@ -145,19 +306,30 @@ fileprivate struct ProvidersTile: View {
                     Text("\(group.freeResets) free reset\(group.freeResets == 1 ? "" : "s")")
                         .font(.system(size: 9.5, weight: .medium))
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
                         .padding(.horizontal, 6).padding(.vertical, 1.5)
                         .background(Capsule().fill(Color.primary.opacity(0.06)))
                         .padding(.top, 2)
                 }
             }
+            .padding(.top, 3)
+            .layoutPriority(1)
             Spacer(minLength: 0)
+            Image(systemName: "chevron.down")
+                .font(.system(size: 9, weight: .semibold))
+                .foregroundStyle(.tertiary)
+                .rotationEffect(.degrees(expanded ? 180 : 0))
+                .opacity(lit ? 1 : 0)
+                .padding(.top, 4)
         }
     }
 
-    private func limitLine(_ row: LimitRow) -> some View {
+    private func limitLine(_ row: LimitRow, _ i: Int) -> some View {
         let level = Level(remaining: row.remaining)
+        let key = "limit:\(index):\(i)"
+        let on = hover.isOn(key)
         return HStack(spacing: 4) {
-            Text(row.metric).foregroundStyle(.secondary).lineLimit(1)
+            Text(row.metric).foregroundStyle(on ? .primary : .secondary).lineLimit(1)
             Spacer(minLength: 2)
             Text(Fmt.percent(row.remaining))
                 .fontWeight(.semibold)
@@ -171,6 +343,20 @@ fileprivate struct ProvidersTile: View {
                 .frame(minWidth: 34, alignment: .trailing)
         }
         .font(.system(size: 10.5))
+        .padding(.horizontal, 4).padding(.vertical, 1.5)
+        .background(RoundedRectangle(cornerRadius: 5, style: .continuous).fill(Color.primary.opacity(on ? 0.07 : 0)))
+        .padding(.horizontal, -4)
+        .contentShape(Rectangle())
+        .onHover { h in h ? hover.enter(key) : hover.leave(key) }
+        .overlay(alignment: side == .leading ? .topLeading : .topTrailing) {
+            if on {
+                LimitTip(row: row, group: group, now: now)
+                    .offset(y: 22)
+                    .transition(.opacity.combined(with: .offset(y: -3)))
+                    .allowsHitTesting(false)
+            }
+        }
+        .zIndex(on ? 1 : 0)
     }
 
     private var stats: some View {
@@ -191,18 +377,18 @@ fileprivate struct ProvidersTile: View {
         }
     }
 
-    // MARK: Expanded
+    // MARK: Open tile
 
     private var detail: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 11) {
                 ForEach(group.rows) { row in
-                    VStack(alignment: .leading, spacing: 3) {
-                        HStack {
-                            Text(row.metric).font(.system(size: 11, weight: .medium))
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(alignment: .firstTextBaseline) {
+                            Text(row.metric).font(.system(size: 11.5, weight: .medium))
                             Spacer()
                             Text("\(Fmt.percent(row.remaining)) left")
-                                .font(.system(size: 11, weight: .semibold))
+                                .font(.system(size: 11.5, weight: .semibold))
                                 .monospacedDigit()
                                 .foregroundStyle(Theme.text(for: Level(remaining: row.remaining)))
                         }
@@ -215,21 +401,31 @@ fileprivate struct ProvidersTile: View {
                 }
             }
             if !models.isEmpty {
-                VStack(alignment: .leading, spacing: 4) {
+                VStack(alignment: .leading, spacing: 5) {
                     SectionHeader(title: "Models today", trailing: nil)
                     ForEach(models, id: \.name) { m in
-                        HStack {
-                            Text(Fmt.model(m.name)).foregroundStyle(.secondary).lineLimit(1)
-                            Spacer()
-                            Text(Fmt.money(m.cost)).monospacedDigit()
+                        VStack(spacing: 3) {
+                            HStack {
+                                Text(Fmt.model(m.name)).foregroundStyle(.secondary).lineLimit(1)
+                                Spacer()
+                                Text(Fmt.money(m.cost)).monospacedDigit()
+                            }
+                            .font(.system(size: 11))
+                            GeometryReader { geo in
+                                Capsule().fill(Theme.track)
+                                    .overlay(alignment: .leading) {
+                                        Capsule().fill(Theme.fill)
+                                            .frame(width: geo.size.width * (appeared ? m.cost / max(spend, 0.01) : 0))
+                                    }
+                            }
+                            .frame(height: 3)
                         }
-                        .font(.system(size: 11))
                     }
                 }
             }
             if !sessions.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
-                    SectionHeader(title: "Latest sessions", trailing: nil).padding(.bottom, 2)
+                    SectionHeader(title: "Latest sessions", trailing: "\(sessions.count) today").padding(.bottom, 2)
                     ForEach(recent) { s in
                         Button { onSelect(s) } label: {
                             HStack(spacing: 8) {
@@ -237,6 +433,7 @@ fileprivate struct ProvidersTile: View {
                                 Spacer(minLength: 6)
                                 Text(Fmt.model(s.primaryModel)).foregroundStyle(.secondary).lineLimit(1)
                                 Text(Fmt.money(s.cost)).monospacedDigit().frame(minWidth: 40, alignment: .trailing)
+                                Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(.tertiary)
                             }
                             .font(.system(size: 11))
                             .padding(.vertical, 4)
@@ -258,7 +455,396 @@ fileprivate struct ProvidersTile: View {
     }
 
     private var recent: [SessionRow] {
-        Array(sessions.sorted { $0.lastActiveMs > $1.lastActiveMs }.prefix(3))
+        Array(sessions.sorted { $0.lastActiveMs > $1.lastActiveMs }.prefix(4))
+    }
+}
+
+/// The card that floats under a limit while the pointer rests on it.
+fileprivate struct LimitTip: View {
+    var row: LimitRow
+    var group: LimitGroup
+    var now: Date
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("\(group.provider) · \(row.metric)").font(.system(size: 11, weight: .semibold))
+                Spacer(minLength: 8)
+                Text("\(Fmt.percent(row.remaining)) left")
+                    .font(.system(size: 11, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.text(for: Level(remaining: row.remaining)))
+            }
+            PaceBar(row: row, animateIn: true)
+            Text(paceSentence(row, group: group, now: now))
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .frame(width: 228, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .fill(Color(nsColor: .windowBackgroundColor))
+                .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.1), lineWidth: 1)
+        )
+    }
+}
+
+// MARK: - Spend page
+
+fileprivate struct ProvidersSlice: Identifiable {
+    var id: String
+    var name: String
+    var cost: Double
+    var shade: Double
+}
+
+fileprivate struct ProvidersSpend: View {
+    @Environment(UsageStore.self) private var store
+    var appeared: Bool
+    private let hover = ProvidersHover.shared
+
+    private var slices: [ProvidersSlice] {
+        guard let clients = store.today?.clients else { return [] }
+        var byModel: [String: Double] = [:]
+        for c in clients { byModel[c.modelId, default: 0] += c.cost }
+        let sorted = byModel.filter { $0.value > 0 }.sorted { $0.value > $1.value }
+        let top = Array(sorted.prefix(5))
+        let rest = sorted.dropFirst(5).reduce(0) { $0 + $1.value }
+        var out = top.map { ProvidersSlice(id: $0.key, name: Fmt.model($0.key), cost: $0.value, shade: 0) }
+        if rest > 0 { out.append(ProvidersSlice(id: "_other", name: "Other", cost: rest, shade: 0)) }
+        let n = max(out.count - 1, 1)
+        for i in out.indices { out[i].shade = 0.85 - 0.65 * Double(i) / Double(n) }
+        return out
+    }
+
+    private var tools: [(id: String, cost: Double, messages: Int)] {
+        guard let clients = store.today?.clients else { return [] }
+        var by: [String: (Double, Int)] = [:]
+        for c in clients {
+            let key = Fmt.client(c.client)
+            by[key, default: (0, 0)].0 += c.cost
+            by[key, default: (0, 0)].1 += c.messages
+        }
+        return by.map { (id: $0.key, cost: $0.value.0, messages: $0.value.1) }
+            .filter { $0.cost > 0 }
+            .sorted { $0.cost > $1.cost }
+    }
+
+    private var hoveredSlice: Int? {
+        guard let k = hover.forced ?? hover.key, k.hasPrefix("slice:") else { return nil }
+        return Int(k.dropFirst(6))
+    }
+
+    var body: some View {
+        let slices = slices
+        let total = slices.reduce(0) { $0 + $1.cost }
+        let focus = hoveredSlice.flatMap { slices.indices.contains($0) ? slices[$0] : nil }
+        let tools = tools
+        let toolMax = max(tools.first?.cost ?? 1, 0.01)
+
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .center, spacing: 18) {
+                ZStack {
+                    ProvidersDonut(slices: slices, total: total, appeared: appeared, focus: hoveredSlice)
+                    VStack(spacing: 1) {
+                        Text(Fmt.money(focus?.cost ?? store.today?.totals.cost ?? total))
+                            .font(.system(size: 24, weight: .semibold, design: .rounded))
+                            .monospacedDigit()
+                            .contentTransition(.numericText())
+                        Text(focus.map { $0.name } ?? Fmt.tokens(store.today?.totals.tokens ?? 0))
+                            .font(.system(size: 10.5))
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .frame(maxWidth: 90)
+                    }
+                    .animation(.smooth(duration: 0.2), value: hoveredSlice)
+                }
+                .frame(width: 130, height: 130)
+
+                VStack(alignment: .leading, spacing: 4) {
+                    if slices.isEmpty {
+                        Text("No spend yet today").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    }
+                    ForEach(Array(slices.enumerated()), id: \.element.id) { i, s in
+                        let key = "slice:\(i)"
+                        let dim = hoveredSlice != nil && hoveredSlice != i
+                        HStack(spacing: 6) {
+                            Circle().fill(Color.primary.opacity(s.shade)).frame(width: 7, height: 7)
+                            Text(s.name).font(.system(size: 11.5)).lineLimit(1)
+                            Spacer(minLength: 4)
+                            Text(Fmt.money(s.cost))
+                                .font(.system(size: 11.5, weight: .medium)).monospacedDigit()
+                            Text(total > 0 ? "\(Int((s.cost / total * 100).rounded()))%" : "")
+                                .font(.system(size: 10.5)).monospacedDigit()
+                                .foregroundStyle(.tertiary)
+                                .frame(width: 28, alignment: .trailing)
+                        }
+                        .padding(.vertical, 1.5)
+                        .opacity(dim ? 0.4 : 1)
+                        .contentShape(Rectangle())
+                        .onHover { h in h ? hover.enter(key, delay: 0) : hover.leave(key) }
+                    }
+                }
+                .frame(maxWidth: .infinity)
+            }
+
+            if !tools.isEmpty {
+                VStack(alignment: .leading, spacing: 7) {
+                    SectionHeader(title: "By tool", trailing: nil)
+                    ForEach(Array(tools.enumerated()), id: \.element.id) { i, t in
+                        let key = "tool:\(i)"
+                        let on = hover.isOn(key)
+                        HStack(spacing: 8) {
+                            ProviderMark(provider: t.id, size: 13)
+                                .frame(width: 16)
+                            Text(t.id).font(.system(size: 11.5)).lineLimit(1).frame(width: 92, alignment: .leading)
+                            GeometryReader { geo in
+                                Capsule().fill(Theme.track)
+                                    .overlay(alignment: .leading) {
+                                        Capsule().fill(on ? Theme.ink : Theme.fill)
+                                            .frame(width: geo.size.width * (appeared ? t.cost / toolMax : 0))
+                                            .animation(.smooth(duration: 0.7).delay(0.04 * Double(i)), value: appeared)
+                                    }
+                            }
+                            .frame(height: 5)
+                            Text(on ? "\(Fmt.count(t.messages)) msgs" : Fmt.money(t.cost))
+                                .font(.system(size: 11.5, weight: .medium)).monospacedDigit()
+                                .foregroundStyle(on ? .secondary : .primary)
+                                .frame(minWidth: 52, alignment: .trailing)
+                        }
+                        .padding(.vertical, 2)
+                        .contentShape(Rectangle())
+                        .onHover { h in h ? hover.enter(key, delay: 0) : hover.leave(key) }
+                    }
+                }
+            }
+
+            ProvidersWeek(series: store.weekSeries, appeared: appeared)
+        }
+    }
+}
+
+fileprivate struct ProvidersDonut: View {
+    var slices: [ProvidersSlice]
+    var total: Double
+    var appeared: Bool
+    var focus: Int?
+    private let hover = ProvidersHover.shared
+
+    var body: some View {
+        let gap = 2.0 / 360.0
+        let single = slices.count <= 1
+        GeometryReader { geo in
+            ZStack {
+                Circle().stroke(Color.primary.opacity(0.06), lineWidth: 14)
+                if total > 0 {
+                    ForEach(Array(slices.enumerated()), id: \.element.id) { i, s in
+                        let before = slices.prefix(i).reduce(0) { $0 + $1.cost } / total
+                        let span = s.cost / total
+                        let from = before + (single ? 0 : gap / 2)
+                        let to = max(from, before + span - (single ? 0 : gap / 2))
+                        let on = focus == i
+                        Circle()
+                            .trim(from: from, to: appeared ? to : from)
+                            .stroke(Color.primary.opacity(focus == nil || on ? s.shade : s.shade * 0.35),
+                                    style: StrokeStyle(lineWidth: on ? 18 : 14, lineCap: .butt))
+                            .rotationEffect(.degrees(-90))
+                            .animation(.smooth(duration: 0.9).delay(0.05 * Double(i)), value: appeared)
+                            .animation(.smooth(duration: 0.2), value: focus)
+                    }
+                }
+            }
+            .padding(7)
+            .contentShape(Circle())
+            .onContinuousHover { phase in
+                switch phase {
+                case .active(let p):
+                    let c = CGPoint(x: geo.size.width / 2, y: geo.size.height / 2)
+                    let dx = p.x - c.x, dy = p.y - c.y
+                    let r = (dx * dx + dy * dy).squareRoot()
+                    guard r > geo.size.width / 2 - 26, total > 0 else { clear(); return }
+                    var a = atan2(dx, -dy) / (2 * .pi)
+                    if a < 0 { a += 1 }
+                    var acc = 0.0
+                    for (i, s) in slices.enumerated() {
+                        acc += s.cost / total
+                        if a <= acc { hover.enter("slice:\(i)", delay: 0); return }
+                    }
+                case .ended:
+                    clear()
+                }
+            }
+        }
+    }
+
+    private func clear() {
+        if let k = hover.key, k.hasPrefix("slice:") { hover.leave(k) }
+    }
+}
+
+/// The last 7 days. Hovering a day shows its spend in the header.
+fileprivate struct ProvidersWeek: View {
+    var series: [(date: Date, cost: Double)]
+    var appeared: Bool
+    private let hover = ProvidersHover.shared
+
+    private static let short: DateFormatter = {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("EEEEE")
+        return f
+    }()
+    private static let long: DateFormatter = {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("EEEE d")
+        return f
+    }()
+
+    private var hovered: Int? {
+        guard let k = hover.forced ?? hover.key, k.hasPrefix("week:") else { return nil }
+        return Int(k.dropFirst(5))
+    }
+
+    var body: some View {
+        let maxCost = max(series.map(\.cost).max() ?? 1, 0.01)
+        let total = series.reduce(0) { $0 + $1.cost }
+        let h = hovered.flatMap { series.indices.contains($0) ? $0 : nil }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("LAST 7 DAYS")
+                    .font(.system(size: 10, weight: .semibold))
+                    .tracking(0.7)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if let h {
+                    Text("\(Self.long.string(from: series[h].date)) · ")
+                        .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    + Text(Fmt.money(series[h].cost))
+                        .font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.primary)
+                } else {
+                    Text("\(Fmt.money(total)) · avg \(Fmt.money(total / Double(max(series.count, 1))))")
+                        .font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                }
+            }
+            .monospacedDigit()
+            HStack(alignment: .bottom, spacing: 0) {
+                ForEach(Array(series.enumerated()), id: \.offset) { i, day in
+                    let isToday = i == series.count - 1
+                    let on = h == i
+                    VStack(spacing: 5) {
+                        ZStack(alignment: .bottom) {
+                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                .fill(Theme.track.opacity(on ? 1.2 : 0.6))
+                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                .fill(Color.primary.opacity(on ? 0.85 : isToday ? 0.6 : 0.26))
+                                .frame(height: max(2, 46 * CGFloat(appeared ? day.cost / maxCost : 0)))
+                        }
+                        .frame(width: 22, height: 46)
+                        Text(Self.short.string(from: day.date))
+                            .font(.system(size: 9, weight: isToday || on ? .semibold : .regular))
+                            .foregroundStyle(on || isToday ? .secondary : .tertiary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .contentShape(Rectangle())
+                    .onHover { inside in inside ? hover.enter("week:\(i)", delay: 0) : hover.leave("week:\(i)") }
+                }
+            }
+            .animation(.spring(response: 0.8, dampingFraction: 0.85).delay(0.05), value: appeared)
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.045)))
+    }
+}
+
+// MARK: - Agents page
+
+fileprivate struct ProvidersAgents: View {
+    @Environment(UsageStore.self) private var store
+    var onSelect: (SessionRow) -> Void
+
+    private struct ToolGroup: Identifiable {
+        var id: String
+        var name: String
+        var total: Double
+        var rows: [SessionRow]
+    }
+
+    var body: some View {
+        let sessions = store.sessions
+        let live = store.liveSessions
+        let liveIDs = Set(live.map(\.id))
+        let groups: [ToolGroup] = Dictionary(grouping: sessions.filter { !liveIDs.contains($0.id) }, by: \.client)
+            .map { k, v in
+                ToolGroup(id: k, name: Fmt.client(k), total: v.reduce(0) { $0 + $1.cost },
+                          rows: v.sorted { $0.cost > $1.cost })
+            }
+            .sorted { $0.total > $1.total }
+
+        VStack(alignment: .leading, spacing: 16) {
+            if sessions.isEmpty {
+                Text("No agent sessions yet today")
+                    .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if !live.isEmpty {
+                VStack(alignment: .leading, spacing: 2) {
+                    SectionHeader(title: "Running now", trailing: "\(live.count)").padding(.bottom, 3)
+                    ForEach(live.prefix(5)) { s in row(s, live: true) }
+                    if live.count > 5 {
+                        Text("+\(live.count - 5) more").font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                    }
+                }
+            }
+            ForEach(groups) { g in
+                VStack(alignment: .leading, spacing: 2) {
+                    HStack(spacing: 7) {
+                        ProviderMark(provider: g.id, size: 12)
+                        Text(g.name).font(.system(size: 12, weight: .semibold))
+                        Text("\(g.rows.count)").font(.system(size: 10.5)).monospacedDigit().foregroundStyle(.tertiary)
+                        Spacer()
+                        Text(Fmt.money(g.total))
+                            .font(.system(size: 12, weight: .semibold)).monospacedDigit()
+                    }
+                    .padding(.bottom, 3)
+                    ForEach(g.rows.prefix(3)) { s in row(s, live: false) }
+                    if g.rows.count > 3 {
+                        Text("+\(g.rows.count - 3) more")
+                            .font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                            .padding(.top, 2)
+                    }
+                }
+            }
+        }
+    }
+
+    private func row(_ s: SessionRow, live: Bool) -> some View {
+        Button { onSelect(s) } label: {
+            HStack(spacing: 8) {
+                Group {
+                    if live { LiveDot() } else { Circle().fill(Color.primary.opacity(0.18)).frame(width: 5, height: 5) }
+                }
+                .frame(width: 12)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(Redact.project(s.projectName)).font(.system(size: 12)).lineLimit(1)
+                    Text("\(live ? Fmt.client(s.client) + " · " : "")\(Fmt.model(s.primaryModel)) · \(Fmt.duration(s.duration))")
+                        .font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Text(Fmt.money(s.cost))
+                    .font(.system(size: 11.5, weight: .medium)).monospacedDigit()
+                Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(.tertiary)
+            }
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .hoverRow()
     }
 }
 
