@@ -15,7 +15,8 @@ struct ProviderProblem: Codable, Hashable, Identifiable, Error {
         }
         if m.contains("no parseable usage") { return "Its usage format changed. No reading for now." }
         if m.contains("not signed in") || m.contains("not logged in") || m.contains("log in") {
-            return "Signed out. Run \(provider.lowercased()) login in a terminal."
+            let cmd = provider.lowercased() == "opencode" ? "opencode auth login" : "\(provider.lowercased()) login"
+            return "Signed out. Run \(cmd) in a terminal."
         }
         if m.contains("timed out") { return "Did not answer in time. Retrying." }
         return message
@@ -90,6 +91,82 @@ enum Muse {
                                           metrics: [metric("Window", allowance.window),
                                                     metric("Weekly", allowance.weekly)].compactMap { $0 },
                                           resetCredits: nil))
+        }
+    }
+}
+
+/// OpenCode Go reports rolling 5h, weekly and monthly quota via the local CLI API:
+/// `opencode api GET /api/experimental/usage/limits`.
+enum OpenCode {
+    static func locate() -> URL? {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser.path
+        let candidates = [ProcessInfo.processInfo.environment["HEADROOM_OPENCODE"],
+                          "\(home)/.opencode/bin/opencode", "\(home)/.local/bin/opencode",
+                          "/opt/homebrew/bin/opencode", "/usr/local/bin/opencode"]
+        return candidates.compactMap { $0 }.first { fm.isExecutableFile(atPath: $0) }.map(URL.init(fileURLWithPath:))
+    }
+
+    private struct Report: Decodable {
+        struct Window: Decodable {
+            var percent: Double
+            var limited: Bool?
+            var resetsAt: Double?
+        }
+        struct Go: Decodable {
+            var rolling: Window?
+            var weekly: Window?
+            var monthly: Window?
+        }
+        struct Payload: Decodable {
+            var go: Go?
+        }
+        var data: Payload?
+        var error: String?
+        var message: String?
+    }
+
+    static func decode(_ data: Data) -> Result<ProviderUsage, ProviderProblem>? {
+        guard let report = try? JSONDecoder().decode(Report.self, from: data) else {
+            return .failure(ProviderProblem(provider: "OpenCode", message: "Could not read opencode usage"))
+        }
+        guard let go = report.data?.go else {
+            if let reason = report.message ?? report.error {
+                return .failure(ProviderProblem(provider: "OpenCode", message: reason))
+            }
+            return nil
+        }
+        func metric(_ label: String, _ w: Report.Window?) -> ProviderUsage.Metric? {
+            guard let w else { return nil }
+            let used = min(100, max(0, w.percent))
+            return .init(label: label, usedPercent: used, remainingPercent: max(0, 100 - used),
+                         remainingLabel: nil,
+                         resetsAt: w.resetsAt.map { Date(timeIntervalSince1970: $0 / 1000) })
+        }
+        let metrics = [metric("5h", go.rolling),
+                       metric("Weekly", go.weekly),
+                       metric("Monthly", go.monthly)].compactMap { $0 }
+        guard !metrics.isEmpty else { return nil }
+        return .success(ProviderUsage(provider: "OpenCode", plan: "Go", account: nil,
+                                      metrics: metrics, resetCredits: nil))
+    }
+
+    /// The OpenCode card, or the reason there is none. Nil when OpenCode is not
+    /// installed or has no Go quota.
+    static func read() async -> Result<ProviderUsage, ProviderProblem>? {
+        guard let opencode = locate() else { return nil }
+        let result = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: Tokscale.runBlocking(opencode,
+                                                                    ["api", "GET", "/api/experimental/usage/limits"],
+                                                                    timeout: 30))
+            }
+        }
+        switch result {
+        case .failure(let error):
+            return .failure(ProviderProblem(provider: "OpenCode", message: error.localizedDescription))
+        case .success(let output):
+            return decode(output.out)
         }
     }
 }

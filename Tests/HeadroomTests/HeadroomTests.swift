@@ -25,6 +25,7 @@ final class HeadroomTests: XCTestCase {
         XCTAssertEqual(Fmt.model("claude-opus-5-5"), "Opus 5.5")
         XCTAssertEqual(Fmt.model("claude-sonnet-5-5"), "Sonnet 5.5")
         XCTAssertEqual(Fmt.model("gpt-6.1-sol"), "GPT-6.1 Sol")
+        XCTAssertEqual(Fmt.model("glm-5.3"), "GLM 5.3")
     }
 
     func testRunsOutUsesWindowPaceWithoutHistory() {
@@ -166,5 +167,36 @@ final class HeadroomTests: XCTestCase {
         XCTAssertEqual(Level(remaining: 50), .normal)
         XCTAssertEqual(Level(remaining: 19), .low)
         XCTAssertEqual(Level(remaining: 4.9), .critical)
+    }
+
+    func testDecodesOpenCodeUsage() throws {
+        let json = """
+        {"location":{"directory":"/Users/me"},"data":{"workspace":{"id":"wrk_1","name":"Default"},
+          "go":{"rolling":{"percent":49,"limited":false,"resetsAt":1796164830000},
+                "weekly":{"percent":19,"limited":false,"resetsAt":1796601600000},
+                "monthly":{"percent":9,"limited":false,"resetsAt":1798667534000}},
+          "budgets":[]}}
+        """
+        let result = try XCTUnwrap(OpenCode.decode(Data(json.utf8)))
+        guard case .success(let card) = result else { return XCTFail("expected success") }
+        XCTAssertEqual(card.provider, "OpenCode")
+        XCTAssertEqual(card.plan, "Go")
+        XCTAssertEqual(card.metrics.map(\.label), ["5h", "Weekly", "Monthly"])
+        XCTAssertEqual(card.metrics.map(\.remainingPercent), [51, 81, 91])
+        XCTAssertEqual(card.metrics.first?.resetsAt, Date(timeIntervalSince1970: 1796164830))
+        XCTAssertEqual(ProviderLogos.key(for: "OpenCode"), "opencode")
+        XCTAssertEqual(ProviderPalette.key(for: "glm-5.3"), "opencode")
+    }
+
+    func testOpenCodeHandlesMissingPlanAndSignOut() {
+        let noGo = #"{"data":{"budgets":[]}}"#
+        XCTAssertNil(OpenCode.decode(Data(noGo.utf8)))
+
+        let signedOut = #"{"error":"not signed in"}"#
+        if case .failure(let problem) = OpenCode.decode(Data(signedOut.utf8)) {
+            XCTAssertEqual(problem.fix, "Signed out. Run opencode auth login in a terminal.")
+        } else {
+            XCTFail("expected failure")
+        }
     }
 }

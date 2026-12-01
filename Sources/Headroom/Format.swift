@@ -20,6 +20,12 @@ enum Fmt {
             let rest = parts.dropFirst().map { $0.prefix(1).uppercased() + $0.dropFirst() }
             return (["GPT-\(v)"] + rest).joined(separator: " ")
         }
+        if s.hasPrefix("glm-") {
+            let parts = s.dropFirst(4).split(separator: "-")
+            guard let v = parts.first else { return id }
+            let rest = parts.dropFirst().map { $0.prefix(1).uppercased() + $0.dropFirst() }
+            return (["GLM \(v)"] + rest).joined(separator: " ")
+        }
         return s.split(separator: "-").map { part -> String in
             part.first?.isNumber == true ? String(part) : part.prefix(1).uppercased() + part.dropFirst()
         }.joined(separator: " ")
