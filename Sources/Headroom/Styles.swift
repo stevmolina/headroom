@@ -76,21 +76,25 @@ struct PaceBar: View {
     var animateIn: Bool
     var height: CGFloat = 5
     var ink: Color = Theme.ink
+    /// When set, a healthy bar fills in this provider's color.
+    var provider: String? = nil
 
     var body: some View {
         let level = Level(remaining: row.remaining)
+        let tint = provider.map { ProviderPalette.color(for: $0) }
         GeometryReader { geo in
             let w = geo.size.width
             ZStack(alignment: .leading) {
-                Capsule().fill(Color.primary.opacity(0.09))
+                Capsule().fill(tint.map { $0.opacity(0.18) } ?? Color.primary.opacity(0.09))
                     .frame(height: height)
                 Capsule()
-                    .fill(level == .normal ? ink : Theme.color(for: level))
+                    .fill(level == .normal ? (tint ?? ink) : Theme.color(for: level))
                     .frame(width: row.remaining <= 0 ? 0 : max(height, w * CGFloat(animateIn ? row.remaining / 100 : 0)),
                            height: height)
                 if let pace = row.pace {
                     RoundedRectangle(cornerRadius: 1)
-                        .fill(Color.primary.opacity(0.75))
+                        .fill(Color.primary.opacity(0.9))
+                        .shadow(color: .black.opacity(0.25), radius: 0.5)
                         .frame(width: 2, height: height + 6)
                         .offset(x: min(w - 2, max(0, w * CGFloat(pace / 100) - 1)))
                         .help("Even pace: \(Fmt.percent(pace)) left")
@@ -123,10 +127,10 @@ struct ProviderRings: View {
                 let inset = CGFloat(index) * (stroke + 2.2)
                 let level = Level(remaining: row.remaining)
                 ZStack {
-                    Circle().stroke(Color.primary.opacity(0.09), lineWidth: stroke)
+                    Circle().stroke(ProviderPalette.color(for: group.provider).opacity(0.18), lineWidth: stroke)
                     Circle()
                         .trim(from: 0, to: max(0, min(1, animateIn ? row.remaining / 100 : 0)))
-                        .stroke(Theme.ring(for: level), style: StrokeStyle(lineWidth: stroke, lineCap: .round))
+                        .stroke(Theme.ring(for: level, provider: group.provider), style: StrokeStyle(lineWidth: stroke, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                 }
                 .padding(inset + stroke / 2)
@@ -211,7 +215,7 @@ struct CardLimits: View {
                             }
                         }
                         ForEach(group.rows) { row in
-                            CardRow(row: row, now: store.now, appeared: appeared)
+                            CardRow(row: row, provider: group.provider, now: store.now, appeared: appeared)
                         }
                         if let note = note(for: group) {
                             Text(note)
@@ -247,6 +251,7 @@ struct CardLimits: View {
 
 private struct CardRow: View {
     var row: LimitRow
+    var provider: String? = nil
     var now: Date
     var appeared: Bool
 
@@ -258,7 +263,7 @@ private struct CardRow: View {
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .frame(width: 54, alignment: .leading)
-            PaceBar(row: row, animateIn: appeared)
+            PaceBar(row: row, animateIn: appeared, provider: provider)
             Text("\(Fmt.percent(row.remaining)) left")
                 .font(.system(size: 12, weight: .semibold))
                 .monospacedDigit()
@@ -446,7 +451,7 @@ private struct FocusHero: View {
                     }
                 }
             }
-            PaceBar(row: row, animateIn: appeared, height: 8)
+            PaceBar(row: row, animateIn: appeared, height: 8, provider: group.provider)
             Text(paceSentence(row, group: group, now: now))
                 .font(.system(size: 11.5))
                 .foregroundStyle(.secondary)

@@ -125,7 +125,7 @@ fileprivate struct ProvidersBar: View {
                         .font(.system(size: 12, weight: .semibold))
                         .monospacedDigit()
                         .contentTransition(.numericText(value: today))
-                    Text("today").font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                    Text("today").font(.system(size: 10.5)).foregroundStyle(.secondary)
                 }
             }
         }
@@ -258,6 +258,7 @@ fileprivate struct ProvidersTile: View {
 
     private var spend: Double { sessions.reduce(0) { $0 + $1.cost } }
     private var tileKey: String { "tile:\(index)" }
+    private var tint: Color { ProviderPalette.color(for: group.provider) }
     private var lit: Bool { hovering || hover.isOn(tileKey) || expanded }
 
     var body: some View {
@@ -276,12 +277,16 @@ fileprivate struct ProvidersTile: View {
         .padding(11)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(Color.primary.opacity(lit ? 0.07 : 0.045))
+            ZStack {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(Color.primary.opacity(lit ? 0.07 : 0.045))
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .fill(tint.opacity(lit ? 0.13 : 0.075))
+            }
         )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Color.primary.opacity(lit ? 0.08 : 0), lineWidth: 1)
+                .strokeBorder(tint.opacity(lit ? 0.45 : 0.12), lineWidth: 1)
         )
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .onTapGesture { toggle() }
@@ -300,7 +305,7 @@ fileprivate struct ProvidersTile: View {
                     .lineLimit(1)
                 Text([group.group, group.plan].compactMap { $0 }.joined(separator: " · "))
                     .font(.system(size: 10))
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.secondary)
                     .lineLimit(2)
                 if group.freeResets > 0 {
                     Text("\(group.freeResets) free reset\(group.freeResets == 1 ? "" : "s")")
@@ -317,7 +322,7 @@ fileprivate struct ProvidersTile: View {
             Spacer(minLength: 0)
             Image(systemName: "chevron.down")
                 .font(.system(size: 9, weight: .semibold))
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
                 .rotationEffect(.degrees(expanded ? 180 : 0))
                 .opacity(lit ? 1 : 0)
                 .padding(.top, 4)
@@ -338,7 +343,7 @@ fileprivate struct ProvidersTile: View {
                 .contentTransition(.numericText(value: row.remaining))
             Text(row.resetsAt.map { providersShortReset($0, now: now) } ?? "")
                 .monospacedDigit()
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
                 .lineLimit(1)
                 .frame(minWidth: 34, alignment: .trailing)
         }
@@ -373,7 +378,7 @@ fileprivate struct ProvidersTile: View {
                 .font(.system(size: 11, weight: .semibold))
                 .monospacedDigit()
                 .contentTransition(.numericText())
-            Text(label).font(.system(size: 10)).foregroundStyle(.tertiary)
+            Text(label).font(.system(size: 10)).foregroundStyle(.secondary)
         }
     }
 
@@ -392,7 +397,7 @@ fileprivate struct ProvidersTile: View {
                                 .monospacedDigit()
                                 .foregroundStyle(Theme.text(for: Level(remaining: row.remaining)))
                         }
-                        PaceBar(row: row, animateIn: appeared)
+                        PaceBar(row: row, animateIn: appeared, provider: group.provider)
                         Text(paceSentence(row, group: group, now: now))
                             .font(.system(size: 10.5))
                             .foregroundStyle(.secondary)
@@ -412,9 +417,9 @@ fileprivate struct ProvidersTile: View {
                             }
                             .font(.system(size: 11))
                             GeometryReader { geo in
-                                Capsule().fill(Theme.track)
+                                Capsule().fill(tint.opacity(0.16))
                                     .overlay(alignment: .leading) {
-                                        Capsule().fill(Theme.fill)
+                                        Capsule().fill(ProviderPalette.color(for: group.provider))
                                             .frame(width: geo.size.width * (appeared ? m.cost / max(spend, 0.01) : 0))
                                     }
                             }
@@ -443,7 +448,7 @@ fileprivate struct ProvidersTile: View {
                     }
                 }
             } else {
-                Text("No sessions today.").font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                Text("No sessions today.").font(.system(size: 10.5)).foregroundStyle(.secondary)
             }
         }
     }
@@ -475,7 +480,7 @@ fileprivate struct LimitTip: View {
                     .monospacedDigit()
                     .foregroundStyle(Theme.text(for: Level(remaining: row.remaining)))
             }
-            PaceBar(row: row, animateIn: true)
+            PaceBar(row: row, animateIn: true, provider: group.provider)
             Text(paceSentence(row, group: group, now: now))
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
@@ -501,7 +506,7 @@ fileprivate struct ProvidersSlice: Identifiable {
     var id: String
     var name: String
     var cost: Double
-    var shade: Double
+    var color: Color
 }
 
 fileprivate struct ProvidersSpend: View {
@@ -516,10 +521,18 @@ fileprivate struct ProvidersSpend: View {
         let sorted = byModel.filter { $0.value > 0 }.sorted { $0.value > $1.value }
         let top = Array(sorted.prefix(5))
         let rest = sorted.dropFirst(5).reduce(0) { $0 + $1.value }
-        var out = top.map { ProvidersSlice(id: $0.key, name: Fmt.model($0.key), cost: $0.value, shade: 0) }
-        if rest > 0 { out.append(ProvidersSlice(id: "_other", name: "Other", cost: rest, shade: 0)) }
-        let n = max(out.count - 1, 1)
-        for i in out.indices { out[i].shade = 0.85 - 0.65 * Double(i) / Double(n) }
+        var seen: [String: Int] = [:]
+        var out = top.map { entry -> ProvidersSlice in
+            let key = ProviderPalette.key(for: entry.key)
+            let step = seen[key, default: 0]
+            seen[key] = step + 1
+            return ProvidersSlice(id: entry.key, name: Fmt.model(entry.key), cost: entry.value,
+                                  color: ProviderPalette.color(key: key, step: step))
+        }
+        if rest > 0 {
+            out.append(ProvidersSlice(id: "_other", name: "Other", cost: rest,
+                                      color: ProviderPalette.color(key: "other", step: 0)))
+        }
         return out
     }
 
@@ -576,14 +589,14 @@ fileprivate struct ProvidersSpend: View {
                         let key = "slice:\(i)"
                         let dim = hoveredSlice != nil && hoveredSlice != i
                         HStack(spacing: 6) {
-                            Circle().fill(Color.primary.opacity(s.shade)).frame(width: 7, height: 7)
+                            Circle().fill(s.color).frame(width: 8, height: 8)
                             Text(s.name).font(.system(size: 11.5)).lineLimit(1)
                             Spacer(minLength: 4)
                             Text(Fmt.money(s.cost))
                                 .font(.system(size: 11.5, weight: .medium)).monospacedDigit()
                             Text(total > 0 ? "\(Int((s.cost / total * 100).rounded()))%" : "")
                                 .font(.system(size: 10.5)).monospacedDigit()
-                                .foregroundStyle(.tertiary)
+                                .foregroundStyle(.secondary)
                                 .frame(width: 28, alignment: .trailing)
                         }
                         .padding(.vertical, 1.5)
@@ -606,9 +619,9 @@ fileprivate struct ProvidersSpend: View {
                                 .frame(width: 16)
                             Text(t.id).font(.system(size: 11.5)).lineLimit(1).frame(width: 92, alignment: .leading)
                             GeometryReader { geo in
-                                Capsule().fill(Theme.track)
+                                Capsule().fill(ProviderPalette.color(for: t.id).opacity(0.16))
                                     .overlay(alignment: .leading) {
-                                        Capsule().fill(on ? Theme.ink : Theme.fill)
+                                        Capsule().fill(ProviderPalette.color(for: t.id).opacity(on ? 1 : 0.85))
                                             .frame(width: geo.size.width * (appeared ? t.cost / toolMax : 0))
                                             .animation(.smooth(duration: 0.7).delay(0.04 * Double(i)), value: appeared)
                                     }
@@ -653,7 +666,7 @@ fileprivate struct ProvidersDonut: View {
                         let on = focus == i
                         Circle()
                             .trim(from: from, to: appeared ? to : from)
-                            .stroke(Color.primary.opacity(focus == nil || on ? s.shade : s.shade * 0.35),
+                            .stroke(s.color.opacity(focus == nil || on ? 1 : 0.35),
                                     style: StrokeStyle(lineWidth: on ? 18 : 14, lineCap: .butt))
                             .rotationEffect(.degrees(-90))
                             .animation(.smooth(duration: 0.9).delay(0.05 * Double(i)), value: appeared)
@@ -729,7 +742,7 @@ fileprivate struct ProvidersWeek: View {
                         .font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.primary)
                 } else {
                     Text("\(Fmt.money(total)) · avg \(Fmt.money(total / Double(max(series.count, 1))))")
-                        .font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                        .font(.system(size: 10.5)).foregroundStyle(.secondary)
                 }
             }
             .monospacedDigit()
@@ -740,15 +753,15 @@ fileprivate struct ProvidersWeek: View {
                     VStack(spacing: 5) {
                         ZStack(alignment: .bottom) {
                             RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                .fill(Theme.track.opacity(on ? 1.2 : 0.6))
+                                .fill(ProviderPalette.accent.opacity(on ? 0.2 : 0.1))
                             RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                .fill(Color.primary.opacity(on ? 0.85 : isToday ? 0.6 : 0.26))
+                                .fill(ProviderPalette.accent.opacity(on ? 1 : isToday ? 0.88 : 0.42))
                                 .frame(height: max(2, 46 * CGFloat(appeared ? day.cost / maxCost : 0)))
                         }
                         .frame(width: 22, height: 46)
                         Text(Self.short.string(from: day.date))
                             .font(.system(size: 9, weight: isToday || on ? .semibold : .regular))
-                            .foregroundStyle(on || isToday ? .secondary : .tertiary)
+                            .foregroundStyle(on || isToday ? .secondary : .secondary)
                     }
                     .frame(maxWidth: .infinity)
                     .contentShape(Rectangle())
@@ -797,7 +810,7 @@ fileprivate struct ProvidersAgents: View {
                     SectionHeader(title: "Running now", trailing: "\(live.count)").padding(.bottom, 3)
                     ForEach(live.prefix(5)) { s in row(s, live: true) }
                     if live.count > 5 {
-                        Text("+\(live.count - 5) more").font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                        Text("+\(live.count - 5) more").font(.system(size: 10.5)).foregroundStyle(.secondary)
                     }
                 }
             }
@@ -806,7 +819,7 @@ fileprivate struct ProvidersAgents: View {
                     HStack(spacing: 7) {
                         ProviderMark(provider: g.id, size: 12)
                         Text(g.name).font(.system(size: 12, weight: .semibold))
-                        Text("\(g.rows.count)").font(.system(size: 10.5)).monospacedDigit().foregroundStyle(.tertiary)
+                        Text("\(g.rows.count)").font(.system(size: 10.5)).monospacedDigit().foregroundStyle(.secondary)
                         Spacer()
                         Text(Fmt.money(g.total))
                             .font(.system(size: 12, weight: .semibold)).monospacedDigit()
@@ -815,7 +828,7 @@ fileprivate struct ProvidersAgents: View {
                     ForEach(g.rows.prefix(3)) { s in row(s, live: false) }
                     if g.rows.count > 3 {
                         Text("+\(g.rows.count - 3) more")
-                            .font(.system(size: 10.5)).foregroundStyle(.tertiary)
+                            .font(.system(size: 10.5)).foregroundStyle(.secondary)
                             .padding(.top, 2)
                     }
                 }
