@@ -229,6 +229,7 @@ fileprivate struct ProvidersPageView: View {
             if p.contains("codex") { return c.contains("codex") }
             if p.contains("grok") { return c.contains("grok") }
             if p.contains("muse") { return c.contains("muse") }
+            if p.contains("opencode") { return c.contains("opencode") }
             if p.contains("cursor") { return c.contains("cursor") }
             return false
         }

@@ -14,6 +14,7 @@ enum ProviderPalette {
         "cursor": Pair(light: 0xCC2F9A, dark: 0xFF62CF),       // magenta
         "copilot": Pair(light: 0x4E54E0, dark: 0x8D92FF),      // indigo
         "muse": Pair(light: 0x1F6FEB, dark: 0x4D9BFF),         // Meta blue
+        "opencode": Pair(light: 0x2F9E44, dark: 0x51CF66),     // OpenCode emerald
         "other": Pair(light: 0x5C7190, dark: 0x93A6C2),        // slate
         "accent": Pair(light: 0x3F5CF2, dark: 0x6F8BFF),       // week bars
     ]
@@ -23,6 +24,7 @@ enum ProviderPalette {
         if let k = ProviderLogos.key(for: name) { return k }
         let p = name.lowercased()
         if p.contains("muse") || p.contains("meta") { return "muse" }
+        if ["glm", "kimi", "minimax", "deepseek"].contains(where: p.contains) { return "opencode" }
         if ["opus", "sonnet", "haiku", "fable"].contains(where: p.contains) { return "claude" }
         if p.contains("gpt") || p.contains("codex") || p.contains("davinci")
             || ["o1", "o3", "o4"].contains(where: { p.hasPrefix($0) || p.contains("/\($0)") || p.contains("-\($0)") }) {

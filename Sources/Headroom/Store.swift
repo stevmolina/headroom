@@ -78,6 +78,9 @@ final class UsageStore {
     /// The last Muse reading; Muse is asked at most every three minutes.
     private var museResult: Result<ProviderUsage, ProviderProblem>?
     private var museFetchedAt: Date?
+    /// The last OpenCode Go reading; asked at most every three minutes.
+    private var opencodeResult: Result<ProviderUsage, ProviderProblem>?
+    private var opencodeFetchedAt: Date?
     /// Each provider's last cards and when they came, to ride out one failed poll.
     private var lastGood: [String: (cards: [ProviderUsage], at: Date)] = [:]
 
@@ -162,19 +165,29 @@ final class UsageStore {
                 let askMuse = (museFetchedAt.map { Date().timeIntervalSince($0) } ?? .infinity) > 170
                 let museTask: Task<Result<ProviderUsage, ProviderProblem>?, Never>? =
                     askMuse ? Task.detached { await Muse.read() } : nil
+                let askOpenCode = (opencodeFetchedAt.map { Date().timeIntervalSince($0) } ?? .infinity) > 170
+                let opencodeTask: Task<Result<ProviderUsage, ProviderProblem>?, Never>? =
+                    askOpenCode ? Task.detached { await OpenCode.read() } : nil
                 let reading = try await tokscale.usage()
                 if let museTask {
                     museResult = await museTask.value
                     museFetchedAt = Date()
                 }
+                if let opencodeTask {
+                    opencodeResult = await opencodeTask.value
+                    opencodeFetchedAt = Date()
+                }
                 var fresh = reading.cards
                 var found = reading.problems
-                switch museResult {
-                case .success(let card): fresh.append(card)
-                case .failure(let problem): found.append(problem)
-                case nil: break
+                for extra in [museResult, opencodeResult] {
+                    switch extra {
+                    case .success(let card): fresh.append(card)
+                    case .failure(let problem): found.append(problem)
+                    case nil: break
+                    }
                 }
                 let at = Date()
+                let succeeded = fresh
                 // One failed poll (a slow reply, a busy lock) should not make a
                 // provider vanish: keep its last cards for 15 minutes.
                 for problem in found where !fresh.contains(where: { $0.provider == problem.provider }) {
@@ -183,8 +196,8 @@ final class UsageStore {
                     }
                 }
                 found.removeAll { p in fresh.contains { $0.provider == p.provider } }
-                for provider in Set(reading.cards.map(\.provider)) {
-                    lastGood[provider] = (reading.cards.filter { $0.provider == provider }, at)
+                for provider in Set(succeeded.map(\.provider)) {
+                    lastGood[provider] = (succeeded.filter { $0.provider == provider }, at)
                 }
                 withAnimation(.smooth(duration: 0.6)) {
                     usage = fresh
