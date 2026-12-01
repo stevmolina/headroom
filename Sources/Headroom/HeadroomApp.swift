@@ -232,37 +232,18 @@ final class StatusController: NSObject {
         hosting.frame = NSRect(x: 0, y: 0, width: PanelSize.width, height: PanelSize.height)
 
         hosting.autoresizingMask = [.width, .height]
-        let backdrop = Backdrop.current
-        let container: NSView
-        if backdrop.usesGlass, #available(macOS 26.0, *) {
-            // The glass sits behind the content as a sibling, so the panel's
-            // sizing stays the same as with the old blur.
-            let box = NSView(frame: hosting.frame)
-            let glass = NSGlassEffectView(frame: hosting.frame)
-            glass.style = .regular
-            glass.cornerRadius = 14
-            glass.autoresizingMask = [.width, .height]
-            box.addSubview(glass)
-            box.addSubview(hosting)
-            box.wantsLayer = true
-            box.layer?.cornerRadius = 14
-            box.layer?.cornerCurve = .continuous
-            box.layer?.masksToBounds = true
-            container = box
-        } else {
-            let effect = NSVisualEffectView(frame: hosting.frame)
-            effect.material = .popover
-            effect.state = .active
-            effect.blendingMode = .behindWindow
-            effect.wantsLayer = true
-            effect.layer?.cornerRadius = 12
-            effect.layer?.cornerCurve = .continuous
-            effect.layer?.masksToBounds = true
-            effect.layer?.borderWidth = 0.5
-            effect.layer?.borderColor = NSColor.separatorColor.cgColor
-            effect.addSubview(hosting)
-            container = effect
-        }
+        let effect = NSVisualEffectView(frame: hosting.frame)
+        effect.material = .popover
+        effect.state = .active
+        effect.blendingMode = .behindWindow
+        effect.wantsLayer = true
+        effect.layer?.cornerRadius = 12
+        effect.layer?.cornerCurve = .continuous
+        effect.layer?.masksToBounds = true
+        effect.layer?.borderWidth = 0.5
+        effect.layer?.borderColor = NSColor.separatorColor.cgColor
+        effect.addSubview(hosting)
+        let container: NSView = effect
 
         let panel = PanelWindow(contentRect: hosting.frame)
         panel.contentView = container
@@ -282,8 +263,8 @@ extension Notification.Name {
     static let headroomPanelClosed = Notification.Name("headroomPanelClosed")
     /// The panel's content height changed; the window follows, top edge fixed.
     static let headroomPanelHeight = Notification.Name("headroomPanelHeight")
-    /// Automation commands for the panel view: "tab:limits", "tab:today",
-    /// "tab:sessions", "session:<index>", "back".
+    /// Automation commands for the panel view: "page:<name>", "tile:<n>",
+    /// "hover:<key>", "session:<index>", "back".
     static let headroomCommand = Notification.Name("headroomCommand")
 }
 
@@ -355,21 +336,11 @@ enum PillRenderer {
 }
 
 
-/// What sits behind the panel's content. `HEADROOM_BACKDROP` picks one for
-/// side-by-side screenshots: popover (old), tinted, glass, glass-tinted, solid.
-enum Backdrop: String {
-    case popover, tinted, glass, glassTinted = "glass-tinted", solid
-
-    static let current = Backdrop(rawValue: ProcessInfo.processInfo.environment["HEADROOM_BACKDROP"] ?? "") ?? .popover
-
-    var usesGlass: Bool { self == .glass || self == .glassTinted }
-
-    /// How much of the window colour is laid over the blur.
-    var tint: Double {
-        switch self {
-        case .popover, .glass: return 0
-        case .tinted, .glassTinted: return 0.72
-        case .solid: return 1
-        }
+/// The colour layer over the panel's blur: 72% window colour, whiter in light
+/// mode so the panel looks crisp.
+enum PanelBackdrop {
+    static let tint: Double = 0.72
+    static let tintColor = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .windowBackgroundColor : .white
     }
 }

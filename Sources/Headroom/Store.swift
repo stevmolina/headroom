@@ -96,11 +96,6 @@ final class UsageStore {
         didSet { UserDefaults.standard.set(Array(hiddenProviders), forKey: "hiddenProviders") }
     }
 
-    /// The look of the Limits tab.
-    var style: PanelStyle = PanelStyle.initial {
-        didSet { UserDefaults.standard.set(style.rawValue, forKey: "panelStyle") }
-    }
-
     var tokscaleOverride: String {
         didSet {
             UserDefaults.standard.set(tokscaleOverride, forKey: "tokscalePath")

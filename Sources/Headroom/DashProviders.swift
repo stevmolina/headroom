@@ -277,16 +277,12 @@ fileprivate struct ProvidersTile: View {
         .padding(11)
         .frame(maxWidth: .infinity, alignment: .topLeading)
         .background(
-            ZStack {
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(Color.primary.opacity(lit ? 0.07 : 0.045))
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
-                    .fill(tint.opacity(lit ? 0.13 : 0.075))
-            }
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(Color.primary.opacity(lit ? 0.07 : 0.045))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(tint.opacity(lit ? 0.45 : 0.12), lineWidth: 1)
+                .strokeBorder(Color.primary.opacity(lit ? 0.08 : 0), lineWidth: 1)
         )
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .onTapGesture { toggle() }
