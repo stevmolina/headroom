@@ -31,6 +31,7 @@ struct PanelView: View {
             .clipped()
         }
         .frame(width: PanelSize.width)
+        .background(Color(nsColor: .windowBackgroundColor).opacity(Backdrop.current.tint))
         .fixedSize(horizontal: false, vertical: true)
         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { h in
             NotificationCenter.default.post(name: .headroomPanelHeight, object: h)
