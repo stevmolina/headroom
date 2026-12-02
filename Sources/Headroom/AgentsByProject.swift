@@ -66,11 +66,13 @@ struct AgentsByProject: View {
     var live: [SessionRow]
     var onSelect: (SessionRow) -> Void
 
-    private let shown = 12
+    static let defaultShown = 10
+    @State private var showAll = false
 
     var body: some View {
         let groups = AgentsToolGroup.build(sessions)
         let projects = AgentsProject.build(sessions)
+        let visible = showAll ? projects : Array(projects.prefix(Self.defaultShown))
         let top = max(projects.first?.total ?? 0, 0.0001)
         let total = sessions.reduce(0) { $0 + $1.cost }
         let avg = Fmt.money(sessions.isEmpty ? 0 : total / Double(sessions.count))
@@ -98,10 +100,15 @@ struct AgentsByProject: View {
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     SectionHeader(title: "Projects", trailing: "\(projects.count)").padding(.bottom, 4)
-                    ForEach(projects.prefix(shown)) { p in projectRow(p, top: top) }
-                    if projects.count > shown {
-                        Text("+\(projects.count - shown) more").font(.system(size: 10.5)).foregroundStyle(.secondary)
-                            .padding(.top, 2)
+                    ForEach(visible) { p in projectRow(p, top: top) }
+                    if projects.count > Self.defaultShown {
+                        Button { showAll.toggle() } label: {
+                            Text(showAll ? "Show less" : "+\(projects.count - Self.defaultShown) more")
+                                .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                                .padding(.top, 2)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
                     }
                 }
             }
