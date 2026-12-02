@@ -10,6 +10,15 @@ enum AgentsLayout: String, CaseIterable {
     }
 }
 
+/// Header styles for the projects layout: `HEADROOM_AGENTS_HEADER` or "agentsheader:<name>".
+enum AgentsHeader: String, CaseIterable {
+    case cards, divided, sentence, share, live
+
+    static var initial: AgentsHeader {
+        AgentsHeader(rawValue: ProcessInfo.processInfo.environment["HEADROOM_AGENTS_HEADER"] ?? "") ?? .cards
+    }
+}
+
 /// Today's sessions grouped by tool, shared by the layouts.
 struct AgentsToolGroup: Identifiable {
     var id: String
@@ -207,6 +216,7 @@ struct AgentsProjects: View {
     var sessions: [SessionRow]
     var live: [SessionRow]
     var onSelect: (SessionRow) -> Void
+    @State private var header = AgentsHeader.initial
 
     private struct Project: Identifiable {
         var id: String
@@ -232,12 +242,7 @@ struct AgentsProjects: View {
             .max { $0.value.reduce(0) { $0 + $1.cost } < $1.value.reduce(0) { $0 + $1.cost } }?.key
 
         VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 6) {
-                stat("Sessions", "\(sessions.count)")
-                stat("Running", "\(live.count)", tint: live.isEmpty ? nil : Theme.live)
-                stat("Avg", Fmt.money(sessions.isEmpty ? 0 : total / Double(sessions.count)))
-                stat("Top model", topModel.map(Fmt.model) ?? "–")
-            }
+            headerView(total: total, topModel: topModel)
             VStack(alignment: .leading, spacing: 2) {
                 SectionHeader(title: "Projects", trailing: "\(projects.count)").padding(.bottom, 4)
                 ForEach(projects.prefix(8)) { p in projectRow(p, top: top) }
@@ -247,6 +252,92 @@ struct AgentsProjects: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder
+    private func headerView(total: Double, topModel: String?) -> some View {
+        let avg = Fmt.money(sessions.isEmpty ? 0 : total / Double(sessions.count))
+        let model = topModel.map(Fmt.model) ?? "–"
+        Group {
+            switch header {
+            case .cards:
+                HStack(spacing: 6) {
+                    stat("Sessions", "\(sessions.count)")
+                    stat("Running", "\(live.count)", tint: live.isEmpty ? nil : Theme.live)
+                    stat("Avg", avg)
+                    stat("Top model", model)
+                }
+            case .divided:
+                // Open numbers, thin rules between them, no boxes.
+                HStack(alignment: .top, spacing: 0) {
+                    plain("Sessions", "\(sessions.count)")
+                    rule
+                    plain("Running", "\(live.count)", dot: !live.isEmpty)
+                    rule
+                    plain("Avg / session", avg)
+                    rule
+                    plain("Top model", model)
+                }
+                .padding(.vertical, 2)
+            case .sentence:
+                // One quiet line of text under the tab bar.
+                (Text("\(sessions.count)").fontWeight(.semibold) + Text(" sessions  ·  ")
+                 + Text("\(live.count)").fontWeight(.semibold).foregroundColor(live.isEmpty ? nil : Theme.live)
+                 + Text(" running  ·  ") + Text(avg).fontWeight(.semibold) + Text(" avg  ·  mostly ")
+                 + Text(model).fontWeight(.semibold))
+                    .font(.system(size: 11.5)).foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+                    .minimumScaleFactor(0.8)
+            case .share:
+                // Where the money went, by tool, with counts as a caption.
+                let groups = AgentsToolGroup.build(sessions)
+                VStack(alignment: .leading, spacing: 8) {
+                    ToolShareBar(groups: groups, height: 10)
+                    LazyVGrid(columns: [GridItem(.flexible(), alignment: .leading), GridItem(.flexible(), alignment: .leading)],
+                              alignment: .leading, spacing: 5) {
+                        ForEach(groups.prefix(6)) { g in
+                            HStack(spacing: 4) {
+                                Circle().fill(ProviderPalette.color(for: g.id)).frame(width: 6, height: 6)
+                                Text(g.name).font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
+                                Text(Fmt.money(g.total)).font(.system(size: 10.5, weight: .semibold)).monospacedDigit()
+                            }
+                        }
+                    }
+                    Text("\(sessions.count) sessions · \(live.count) running · \(avg) avg")
+                        .font(.system(size: 10.5)).foregroundStyle(.tertiary).monospacedDigit()
+                }
+            case .live:
+                // What is running now leads; totals shrink to a caption.
+                VStack(alignment: .leading, spacing: 7) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text("\(sessions.count) sessions").font(.system(size: 12, weight: .semibold))
+                        Text("\(avg) avg · mostly \(model)").font(.system(size: 11)).foregroundStyle(.secondary)
+                            .lineLimit(1)
+                        Spacer(minLength: 0)
+                    }
+                    LiveStrip(live: live, onSelect: onSelect)
+                }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .headroomCommand)) { note in
+            if let c = note.object as? String, c.hasPrefix("agentsheader:"),
+               let h = AgentsHeader(rawValue: String(c.dropFirst(13))) { header = h }
+        }
+    }
+
+    private var rule: some View {
+        Rectangle().fill(Color.primary.opacity(0.1)).frame(width: 1, height: 30).padding(.horizontal, 10)
+    }
+
+    private func plain(_ label: String, _ value: String, dot: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 4) {
+                if dot { Circle().fill(Theme.live).frame(width: 6, height: 6) }
+                Text(value).font(.system(size: 16, weight: .semibold)).monospacedDigit()
+                    .lineLimit(1).minimumScaleFactor(0.6)
+            }
+            Text(label).font(.system(size: 10)).foregroundStyle(.secondary).lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func stat(_ label: String, _ value: String, tint: Color? = nil) -> some View {
