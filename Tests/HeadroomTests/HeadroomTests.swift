@@ -142,8 +142,23 @@ final class HeadroomTests: XCTestCase {
         XCTAssertEqual(ProjectNamer.fromSlug("-Users-me-Dev", home: home), "~/dev")
         XCTAssertEqual(ProjectNamer.fromSlug("-Users-me", home: home), "~")
         XCTAssertEqual(ProjectNamer.fromSlug("-Users-me-dev-api--claude-worktrees-fix", home: home), "api")
+        // T3 appends a second hash segment to the t3-<hash> folder.
+        XCTAssertEqual(ProjectNamer.fromSlug("-Users-me--t3-worktrees-rooms-t3-668bbc18-30cc69e2b58d46eb", home: home), "rooms")
+        XCTAssertEqual(ProjectNamer.fromSlug("-Users-me--t3-worktrees-halorx-engine-t3-d6ef1e66-f57fa6a50461b0b5", home: home), "halorx-engine")
+        // Named T3 worktree: <repo>/<branch>--<hash>, repo folder gone.
+        XCTAssertEqual(ProjectNamer.fromSlug("-Users-me--t3-worktrees-halorx-engine-fix-staging-audit-2026--86650ea150d0b9c5", home: home), "halorx-engine-fix-staging-audit-2026")
         XCTAssertEqual(ProjectNamer.resolve(workspace: nil, path: "/Users/me/OpenBot/Agents/agent-1", home: home), "OpenBot agent")
         XCTAssertEqual(ProjectNamer.resolve(workspace: nil, path: nil, home: home), "No project")
+    }
+
+    func testT3RepoNameUsesLongestWorktreeFolder() throws {
+        let fm = FileManager.default
+        let home = fm.temporaryDirectory.appendingPathComponent("hr-\(UUID().uuidString)").path
+        try fm.createDirectory(atPath: home + "/.t3/worktrees/halorx", withIntermediateDirectories: true)
+        try fm.createDirectory(atPath: home + "/.t3/worktrees/halorx-engine", withIntermediateDirectories: true)
+        let slug = "-Users-me--t3-worktrees-halorx-engine-fix-staging-audit-2026--86650ea150d0b9c5"
+        XCTAssertEqual(ProjectNamer.fromSlug(slug, home: home), "halorx-engine")
+        try? fm.removeItem(atPath: home)
     }
 
     func testRepoNameFromRemote() {

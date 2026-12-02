@@ -35,8 +35,12 @@ enum ProjectNamer {
 
     /// Claude Code stores the folder as a slug: every "/" and "." becomes "-".
     static func fromSlug(_ slug: String, home: String) -> String {
-        // ~/.t3/worktrees/<repo>/t3-<hash>
-        if let m = slug.firstMatch(of: #/-t3-worktrees-(.+?)-t3-[0-9a-f]{6,}$/#) { return String(m.1) }
+        // ~/.t3/worktrees/<repo>/t3-<hash>[-<hash>...] (T3 appends a second hash)
+        if let m = slug.firstMatch(of: #/-t3-worktrees-(.+?)-t3-[0-9a-f]{6,}(?:-[0-9a-f]{4,})*$/#) { return String(m.1) }
+        // ~/.t3/worktrees/<repo>/<branch>--<hash>
+        if let m = slug.firstMatch(of: #/-t3-worktrees-(.+?)--?[0-9a-f]{8,}$/#) {
+            return t3RepoName(String(m.1), home: home)
+        }
         // <repo>/.claude/worktrees/<name>
         if let m = slug.firstMatch(of: #/^(.+?)--claude-worktrees-.+$/#) {
             return String(m.1.split(separator: "-").last ?? m.1)
@@ -48,6 +52,16 @@ enum ProjectNamer {
             ? String(slug.dropFirst(homeSlug.count + 1)) : nil
         if let rest, !rest.contains("-") { return "~/" + rest.lowercased() }
         return String(slug.split(separator: "-").last ?? Substring(slug))
+    }
+
+    /// `<repo>-<branch>` left after stripping a named T3 worktree's hash: the
+    /// repo is the longest folder still under `~/.t3/worktrees` that prefixes
+    /// it, or the whole string when that folder is gone too.
+    static func t3RepoName(_ rest: String, home: String) -> String {
+        let dir = (home as NSString).appendingPathComponent(".t3/worktrees")
+        let repos = (try? FileManager.default.contentsOfDirectory(atPath: dir)) ?? []
+        return repos.filter { rest == $0 || rest.hasPrefix($0 + "-") }
+            .max { $0.count < $1.count } ?? rest
     }
 
     /// Walks up to the nearest git folder and returns the repo's name from its
