@@ -199,4 +199,25 @@ final class HeadroomTests: XCTestCase {
             XCTFail("expected failure")
         }
     }
+
+    func testAntigravityFoldsNonGeminiPoolsIntoGeminiTile() {
+        let claude = LimitGroup(id: "Claude", provider: "Claude", group: nil, plan: "Team 5x", rows: [])
+        let agGemini = LimitGroup(id: "Antigravity/Gemini Models", provider: "Antigravity", group: "Gemini Models", plan: nil, rows: [])
+        let agOther = LimitGroup(id: "Antigravity/Claude and GPT models", provider: "Antigravity", group: "Claude and GPT models", plan: nil, rows: [])
+        let grok = LimitGroup(id: "Grok", provider: "Grok", group: nil, plan: nil, rows: [])
+
+        let tiles = ProviderTileItem.build(from: [claude, agGemini, agOther, grok])
+        XCTAssertEqual(tiles.map(\.id), ["Claude", "Antigravity/Gemini Models", "Grok"])
+        XCTAssertEqual(tiles[1].extras.map(\.id), ["Antigravity/Claude and GPT models"])
+
+        // Order-independent: non-Gemini before Gemini still folds into Gemini.
+        let reversed = ProviderTileItem.build(from: [agOther, claude, agGemini])
+        XCTAssertEqual(reversed.map(\.id), ["Claude", "Antigravity/Gemini Models"])
+        XCTAssertEqual(reversed[1].extras.map(\.id), ["Antigravity/Claude and GPT models"])
+
+        // Fallback when no Gemini group exists: keep the card visible.
+        let fallback = ProviderTileItem.build(from: [claude, agOther])
+        XCTAssertEqual(fallback.map(\.id), ["Claude", "Antigravity/Claude and GPT models"])
+        XCTAssertTrue(fallback[1].extras.isEmpty)
+    }
 }
