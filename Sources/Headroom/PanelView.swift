@@ -5,9 +5,14 @@ struct PanelView: View {
     @Environment(UsageStore.self) private var store
     /// The open session, by id, so the detail always shows the latest reading.
     @State private var selectedID: String?
+    @State private var showingWaste = false
+    @State private var page = ProcessInfo.processInfo.environment["HEADROOM_DASHTAB"]
+        .flatMap(ProvidersPage.init(command:)) ?? .providers
+    @State private var insightsMode = InsightsMode.pace
+    @State private var selectedPlanID: String?
 
     private var selected: SessionRow? {
-        selectedID.flatMap { id in store.sessions.first { $0.id == id } }
+        selectedID.flatMap { store.session(by: $0) }
     }
     @State private var appeared = false
 
@@ -18,8 +23,12 @@ struct PanelView: View {
                     SessionDetailView(session: selected, now: store.now) {
                         withAnimation(.smooth(duration: 0.32)) { self.selectedID = nil }
                     }
-                    .transition(.asymmetric(insertion: .move(edge: .trailing).combined(with: .opacity),
-                                            removal: .move(edge: .trailing).combined(with: .opacity)))
+                    .transition(detailTransition)
+                    .zIndex(2)
+                } else if showingWaste {
+                    WasteDetailView(onBack: closeWaste, onSelect: open)
+                        .transition(detailTransition)
+                        .zIndex(1)
                 } else {
                     overview
                         .transition(.asymmetric(insertion: .move(edge: .leading).combined(with: .opacity),
@@ -39,15 +48,65 @@ struct PanelView: View {
         .onAppear { playEntrance() }
         .onReceive(NotificationCenter.default.publisher(for: .headroomPanelOpened)) { _ in playEntrance() }
         .onReceive(NotificationCenter.default.publisher(for: .headroomCommand)) { note in
-            let command = note.object as? String ?? ""
-            if command == "back" { withAnimation(.smooth(duration: 0.32)) { selectedID = nil } }
-            if command.hasPrefix("session:"), let i = Int(command.dropFirst(8)), store.sessions.indices.contains(i) {
-                open(store.sessions[i])
-            }
+            command(note.object as? String ?? "")
         }
         .onReceive(NotificationCenter.default.publisher(for: .headroomPanelClosed)) { _ in
             selectedID = nil
+            showingWaste = false
             appeared = false
+        }
+    }
+
+    private var detailTransition: AnyTransition {
+        .move(edge: .trailing).combined(with: .opacity)
+    }
+
+    private func command(_ command: String) {
+        switch command {
+        case "back":
+            if selectedID != nil {
+                withAnimation(.smooth(duration: 0.32)) { selectedID = nil }
+            } else if showingWaste {
+                closeWaste()
+            }
+        case "waste:open": openWaste()
+        case "waste:close": if showingWaste { closeWaste() }
+        case "insights:pace": withAnimation(.smooth(duration: 0.22)) { insightsMode = .pace }
+        case "insights:forecast": withAnimation(.smooth(duration: 0.22)) { insightsMode = .forecast }
+        default:
+            if command.hasPrefix("page:"), let target = ProvidersPage(command: String(command.dropFirst(5))) {
+                withAnimation(.smooth(duration: 0.25)) {
+                    page = target
+                    showingWaste = false
+                    selectedID = nil
+                }
+            } else if command.hasPrefix("insights:select:") {
+                let plans = InsightsEngine.plans(groups: store.limitGroups, weekSessions: [],
+                                                peaks: [:], now: store.now)
+                withAnimation(.smooth(duration: 0.22)) {
+                    selectedPlanID = Int(command.dropFirst("insights:select:".count)).flatMap {
+                        plans.indices.contains($0) ? plans[$0].id : nil
+                    }
+                }
+            } else if command.hasPrefix("session:"), let index = Int(command.dropFirst(8)) {
+                let rows = showingWaste ? InsightsEngine.waste(sessions: store.weekSessions).topTinySessions : store.sessions
+                if rows.indices.contains(index) { open(rows[index]) }
+            }
+        }
+    }
+
+    private func openWaste() {
+        withAnimation(.smooth(duration: 0.32)) {
+            page = .insights
+            selectedID = nil
+            showingWaste = true
+        }
+    }
+
+    private func closeWaste() {
+        withAnimation(.smooth(duration: 0.32)) {
+            selectedID = nil
+            showingWaste = false
         }
     }
 
@@ -57,7 +116,8 @@ struct PanelView: View {
         VStack(spacing: 0) {
             header
             Rectangle().fill(Theme.hairline).frame(height: 1)
-            PanelBody(appeared: appeared, onSelect: open)
+            PanelBody(appeared: appeared, onSelect: open, page: $page, insightsMode: $insightsMode,
+                      selectedPlanID: $selectedPlanID, onOpenWaste: openWaste)
             if let error = store.lastError {
                 Rectangle().fill(Theme.hairline).frame(height: 1)
                 HStack(spacing: 6) {
@@ -84,7 +144,8 @@ struct PanelView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
+        let refreshing = store.isRefreshingUsage || store.isRefreshingSessions || store.isRefreshingWeekSessions
+        return HStack(spacing: 8) {
             VStack(alignment: .leading, spacing: 1) {
                 Text("Headroom")
                     .font(.system(size: 13, weight: .semibold))
@@ -99,10 +160,9 @@ struct PanelView: View {
                 store.refreshAll()
             } label: {
                 Image(systemName: "arrow.clockwise")
-                    .rotationEffect(.degrees(store.isRefreshingUsage || store.isRefreshingSessions ? 360 : 0))
-                    .animation(store.isRefreshingUsage || store.isRefreshingSessions
-                               ? .linear(duration: 0.9).repeatForever(autoreverses: false) : .default,
-                               value: store.isRefreshingUsage || store.isRefreshingSessions)
+                    .rotationEffect(.degrees(refreshing ? 360 : 0))
+                    .animation(refreshing ? .linear(duration: 0.9).repeatForever(autoreverses: false) : .default,
+                               value: refreshing)
             }
             .buttonStyle(IconButtonStyle())
             .help("Refresh now")
@@ -243,7 +303,7 @@ private struct TokenSplit: View {
     }
 }
 
-private struct DetailLine: View {
+struct DetailLine: View {
     var label: String
     var value: String
     var last = false

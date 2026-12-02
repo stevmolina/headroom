@@ -1,9 +1,9 @@
 import SwiftUI
 
-// Rings · Providers dashboard. Three pages under one pill bar:
+// Rings · Providers dashboard. Four pages under one pill bar:
 // Providers (a ring tile per provider, its limits next to today's spend),
 // Spend (a donut by model, spend by tool, the last 7 days) and Agents
-// (running now, then today's sessions by tool). Hovering shows details;
+// (running now, then today's sessions by tool), plus quota and waste Insights.
 // clicking a tile opens it; clicking a session opens its page.
 
 /// What the pointer rests on, shared so the dashboard can lift that row above
@@ -36,7 +36,12 @@ final class ProvidersHover {
 }
 
 enum ProvidersPage: String, CaseIterable {
-    case providers = "Providers", spend = "Spend", agents = "Agents"
+    case providers = "Providers", spend = "Spend", agents = "Agents", insights = "Insights"
+
+    init?(command: String) {
+        guard let page = Self.allCases.first(where: { $0.rawValue.lowercased() == command.lowercased() }) else { return nil }
+        self = page
+    }
 }
 
 struct DashProviders: View {
@@ -44,19 +49,26 @@ struct DashProviders: View {
     var appeared: Bool
     var onSelect: (SessionRow) -> Void
 
-    @State private var page: ProvidersPage = ProcessInfo.processInfo.environment["HEADROOM_DASHTAB"]
-        .flatMap { v in ProvidersPage.allCases.first { $0.rawValue.lowercased() == v } } ?? .providers
+    @Binding var page: ProvidersPage
+    @Binding var insightsMode: InsightsMode
+    @Binding var selectedPlanID: String?
+    var onOpenWaste: () -> Void
+
     /// Screenshot helper: `HEADROOM_OPEN_TILE=1` opens the first tile.
     @State private var open: String? = ProcessInfo.processInfo.environment["HEADROOM_OPEN_TILE"] != nil ? "__first__" : nil
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            ProvidersBar(page: $page, today: store.today?.totals.cost)
+            ProvidersBar(page: $page, today: store.today?.totals.cost,
+                         planCount: store.limitGroups.filter { !$0.rows.isEmpty }.count)
             Group {
                 switch page {
                 case .providers: ProvidersPageView(appeared: appeared, onSelect: onSelect, open: $open)
                 case .spend: ProvidersSpend(appeared: appeared)
                 case .agents: ProvidersAgents(onSelect: onSelect)
+                case .insights:
+                    ProvidersInsights(appeared: appeared, mode: $insightsMode, selectedPlanID: $selectedPlanID,
+                                      onOpenWaste: onOpenWaste)
                 }
             }
             .id(page)
@@ -72,11 +84,9 @@ struct DashProviders: View {
         }
     }
 
-    /// Automation: "page:spend", "tile:1", "tile:none", "hover:week:3", "hover:none".
+    /// Automation: "tile:1", "tile:none", "hover:week:3", "hover:none".
     private func command(_ c: String) {
-        if c.hasPrefix("page:"), let p = ProvidersPage.allCases.first(where: { $0.rawValue.lowercased() == c.dropFirst(5) }) {
-            withAnimation(.smooth(duration: 0.25)) { page = p }
-        } else if c.hasPrefix("tile:") {
+        if c.hasPrefix("tile:") {
             let arg = String(c.dropFirst(5))
             let tiles = ProviderTileItem.build(from: store.limitGroups)
             withAnimation(.smooth(duration: 0.3)) {
@@ -94,6 +104,7 @@ struct DashProviders: View {
 fileprivate struct ProvidersBar: View {
     @Binding var page: ProvidersPage
     var today: Double?
+    var planCount: Int
     @Namespace private var ns
 
     var body: some View {
@@ -104,9 +115,9 @@ fileprivate struct ProvidersBar: View {
                     withAnimation(.smooth(duration: 0.25)) { page = p }
                 } label: {
                     Text(p.rawValue)
-                        .font(.system(size: 12, weight: on ? .semibold : .medium))
+                        .font(.system(size: 11.5, weight: on ? .semibold : .medium))
                         .foregroundStyle(on ? .primary : .secondary)
-                        .padding(.horizontal, 11)
+                        .padding(.horizontal, 9)
                         .padding(.vertical, 5)
                         .background {
                             if on {
@@ -119,7 +130,13 @@ fileprivate struct ProvidersBar: View {
                 .buttonStyle(.plain)
             }
             Spacer(minLength: 0)
-            if let today {
+            if page == .insights {
+                HStack(alignment: .firstTextBaseline, spacing: 3) {
+                    Text("\(planCount)").font(.system(size: 12, weight: .semibold)).monospacedDigit()
+                    Text("plans").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                }
+                .fixedSize()
+            } else if let today {
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
                     Text(Fmt.money(today))
                         .font(.system(size: 12, weight: .semibold))

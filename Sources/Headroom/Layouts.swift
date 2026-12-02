@@ -13,12 +13,17 @@ enum PanelSize {
 struct PanelBody: View {
     var appeared: Bool
     var onSelect: (SessionRow) -> Void
+    @Binding var page: ProvidersPage
+    @Binding var insightsMode: InsightsMode
+    @Binding var selectedPlanID: String?
+    var onOpenWaste: () -> Void
     /// The page's own height, so the panel fits it instead of leaving a gap.
     @State private var pageHeight: CGFloat = 200
 
     var body: some View {
         ScrollView(.vertical, showsIndicators: false) {
-            DashProviders(appeared: appeared, onSelect: onSelect)
+            DashProviders(appeared: appeared, onSelect: onSelect, page: $page, insightsMode: $insightsMode,
+                          selectedPlanID: $selectedPlanID, onOpenWaste: onOpenWaste)
                 .padding(.horizontal, 16)
                 .padding(.top, 12)
                 .padding(.bottom, 16)
