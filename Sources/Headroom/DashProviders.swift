@@ -59,7 +59,8 @@ struct DashProviders: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            ProvidersBar(page: $page, today: store.today?.totals.cost, planCount: store.limitGroups.count)
+            ProvidersBar(page: $page, today: store.today?.totals.cost,
+                         planCount: store.limitGroups.filter { !$0.rows.isEmpty }.count)
             Group {
                 switch page {
                 case .providers: ProvidersPageView(appeared: appeared, onSelect: onSelect, open: $open)

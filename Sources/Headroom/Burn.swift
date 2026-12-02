@@ -35,7 +35,12 @@ struct QuotaHistory: Codable {
                 guard let resetsAt = m.resetsAt, (Burn.windowLength(label: m.label) ?? 0) >= 86400 else { continue }
                 var peaks = windowPeaks[metricID] ?? []
                 if let index = peaks.lastIndex(where: { abs($0.resetsAt.timeIntervalSince(resetsAt)) < 600 }) {
-                    peaks[index].maxUsed = max(peaks[index].maxUsed, m.usedPercent)
+                    // A sharp drop within the same reset window indicates a free reset.
+                    if m.usedPercent < peaks[index].maxUsed - 25 {
+                        peaks.append(WindowPeak(resetsAt: resetsAt, maxUsed: m.usedPercent))
+                    } else {
+                        peaks[index].maxUsed = max(peaks[index].maxUsed, m.usedPercent)
+                    }
                 } else {
                     peaks.append(WindowPeak(resetsAt: resetsAt, maxUsed: m.usedPercent))
                     peaks.sort { $0.resetsAt < $1.resetsAt }

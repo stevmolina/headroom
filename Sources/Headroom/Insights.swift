@@ -2,7 +2,7 @@ import Foundation
 import SwiftUI
 
 enum PlanStatus: String, Equatable, Hashable {
-    case hot, onTrack, underused, fresh, untouched
+    case hot, onTrack, underused, fresh, untouched, unknown
 
     fileprivate var sortOrder: Int {
         switch self {
@@ -11,6 +11,7 @@ enum PlanStatus: String, Equatable, Hashable {
         case .underused: return 2
         case .fresh: return 3
         case .untouched: return 4
+        case .unknown: return 5
         }
     }
 }
@@ -58,6 +59,7 @@ struct PlanInsight: Identifiable, Hashable {
         case .underused: return "~\(Int(max(0, 100 - (projectedPercent ?? 0)).rounded()))% unused"
         case .fresh: return "New" + (shortWindowNote.map { " · " + $0 } ?? "")
         case .untouched: return "Untouched"
+        case .unknown: return "No pace"
         }
     }
 }
@@ -86,7 +88,18 @@ struct WasteReport: Equatable {
 enum InsightsEngine {
     static func plans(groups: [LimitGroup], weekSessions: [SessionRow],
                       peaks: [String: [QuotaHistory.WindowPeak]], now: Date) -> [PlanInsight] {
-        groups.compactMap { group in
+        // Count non-Antigravity cards per provider so multiple accounts of the
+        // same provider do not double-count shared local sessions.
+        var providerCardCounts: [String: Int] = [:]
+        for group in groups where !group.rows.isEmpty {
+            let key = ProviderPalette.key(for: group.provider)
+            if key != "antigravity" {
+                let bucket = key == "other" ? group.provider.lowercased() : key
+                providerCardCounts[bucket, default: 0] += 1
+            }
+        }
+
+        return groups.compactMap { group in
             guard let row = group.rows.first(where: { ["weekly", "week"].contains(label($0).lowercased()) })
                     ?? group.rows.max(by: { window($0) < window($1) }) else { return nil }
             let elapsed = Burn.elapsedPercent(label: label(row), resetsAt: row.resetsAt, now: now)
@@ -101,17 +114,25 @@ enum InsightsEngine {
             } else if let projected {
                 status = projected > 105 ? .hot : (projected >= 70 ? .onTrack : .underused)
             } else {
-                status = row.used < 5 ? .untouched : .onTrack
+                status = .unknown
             }
 
             let otherRows = group.rows.filter { $0.id != row.id }
             let shortWindow = otherRows.filter { window($0) > 0 && window($0) < window(row) }
                 .min { window($0) < window($1) }
+            let windowLen = window(row)
+            let maxPeakAge = max(windowLen * 1.6, 10 * 86400)
+            let referenceDate = row.resetsAt ?? now
             let previousPeak = peaks[row.id]?.filter { peak in
-                if let reset = row.resetsAt { return reset.timeIntervalSince(peak.resetsAt) >= 600 }
-                return peak.resetsAt <= now
+                let gap = referenceDate.timeIntervalSince(peak.resetsAt)
+                if row.resetsAt != nil { return gap >= 600 && gap <= maxPeakAge }
+                return gap >= 0 && gap <= maxPeakAge
             }.max { $0.resetsAt < $1.resetsAt }
-            let sessions = weekSessions.filter { matches($0, group: group) }
+
+            let key = ProviderPalette.key(for: group.provider)
+            let bucket = key == "other" ? group.provider.lowercased() : key
+            let ambiguousAccount = key != "antigravity" && (providerCardCounts[bucket] ?? 0) > 1
+            let sessions = ambiguousAccount ? [] : weekSessions.filter { matches($0, group: group) }
             let spend = sessions.reduce(0) { $0 + $1.cost }
             let messages = sessions.reduce(0) { $0 + $1.messageCount }
 
@@ -533,7 +554,7 @@ private struct ForecastPlot: View {
         let dimmed = !selected && activeID != nil
         let tint = ProviderPalette.color(for: plan.provider)
         let projected = plan.projectedPercent
-        let placeholder = plan.status == .untouched || plan.status == .fresh || projected == nil
+        let placeholder = plan.status == .untouched || plan.status == .fresh || plan.status == .unknown || projected == nil
         let height = placeholder ? 10 : max(1, scaleHeight * (projected ?? 0) / scale)
         let label = plan.status == .untouched ? "0%" : plan.status == .fresh ? "New*" : projected.map(Fmt.percent) ?? "—"
 

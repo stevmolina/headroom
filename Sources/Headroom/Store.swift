@@ -70,6 +70,7 @@ final class UsageStore {
     private(set) var week: [GraphDay] = []
     private(set) var weekSessions: [SessionRow] = []
     private(set) var weekSessionsFetchedAt: Date?
+    private var weekSessionsAttemptedAt: Date?
     private(set) var isRefreshingWeekSessions = false
 
     private(set) var usageFetchedAt: Date?
@@ -219,7 +220,8 @@ final class UsageStore {
 
     func refreshActivity(forceWeekSessions: Bool = false) {
         guard let tokscale else { return }
-        if forceWeekSessions || (weekSessionsFetchedAt.map { Date().timeIntervalSince($0) } ?? .infinity) > 600 {
+        let lastWeekAttempt = weekSessionsAttemptedAt ?? weekSessionsFetchedAt
+        if forceWeekSessions || (lastWeekAttempt.map { Date().timeIntervalSince($0) } ?? .infinity) > 600 {
             refreshWeekSessions(using: tokscale)
         }
         guard !isRefreshingSessions else { return }
@@ -251,6 +253,7 @@ final class UsageStore {
     private func refreshWeekSessions(using tokscale: Tokscale) {
         guard !isRefreshingWeekSessions else { return }
         isRefreshingWeekSessions = true
+        weekSessionsAttemptedAt = Date()
         Task {
             defer { isRefreshingWeekSessions = false }
             guard let report = try? await tokscale.sessionsWeek() else { return }

@@ -311,16 +311,50 @@ extension HeadroomTests {
             session("codex", "c", messages: 6, cost: 5)
         ]
         let plans = InsightsEngine.plans(groups: [cursor, claude], weekSessions: sessions, peaks: [:], now: now)
-        XCTAssertEqual(plans.map(\.primaryMetric), ["Monthly", "Included"])
-        XCTAssertEqual(plans.map(\.status), [.onTrack, .untouched])
-        XCTAssertNil(plans[0].paceRatio)
-        XCTAssertEqual(plans[0].subtitle, "Max")
-        XCTAssertEqual(plans[0].weekSpend, 0.5)
-        XCTAssertEqual(plans[0].weekMessages, 6)
-        XCTAssertEqual(try XCTUnwrap(plans[0].costPerMessage), 0.0833, accuracy: 0.0001)
-        XCTAssertEqual(plans[0].cacheHitPercent, 95)
+        XCTAssertEqual(plans.map(\.primaryMetric), ["Included", "Monthly"])
+        XCTAssertEqual(plans.map(\.status), [.unknown, .unknown])
+        XCTAssertEqual(plans[0].badgeText, "No pace")
+        XCTAssertNil(plans[1].paceRatio)
+        XCTAssertEqual(plans[1].subtitle, "Max")
+        XCTAssertEqual(plans[1].weekSpend, 0.5)
+        XCTAssertEqual(plans[1].weekMessages, 6)
+        XCTAssertEqual(try XCTUnwrap(plans[1].costPerMessage), 0.0833, accuracy: 0.0001)
+        XCTAssertEqual(plans[1].cacheHitPercent, 95)
+        XCTAssertNil(plans[0].costPerMessage)
+        XCTAssertNil(plans[0].cacheHitPercent)
+    }
+
+    func testAuditEdgeCasesFreeResetDuplicateAccountsAndStalePeaks() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let week: TimeInterval = 7 * 86400
+        let reset = now.addingTimeInterval(week * 0.5)
+
+        // Free reset: sharp drop on same reset window starts a new peak.
+        var history = QuotaHistory()
+        let makeCard: (Double) -> [ProviderUsage] = { used in
+            [ProviderUsage(provider: "Codex", plan: "Plus", account: nil,
+                           metrics: [.init(label: "Weekly", usedPercent: used, remainingPercent: 100 - used,
+                                           remainingLabel: nil, resetsAt: reset)], resetCredits: nil)]
+        }
+        history.record(makeCard(80), at: now)
+        history.record(makeCard(5), at: now.addingTimeInterval(600))
+        XCTAssertEqual(history.windowPeaks["Codex#Weekly"]?.map(\.maxUsed), [80, 5])
+
+        // Duplicate provider accounts do not double-count shared local sessions,
+        // and peaks older than ~1.6 windows are ignored for "last window".
+        var claudeA = plan("Claude", [quotaRow("Claude", "Weekly", used: 40, resetsAt: reset)])
+        claudeA.id = "Claude/Work"
+        var claudeB = plan("Claude", [quotaRow("Claude", "Weekly", used: 20, resetsAt: reset)])
+        claudeB.id = "Claude/Personal"
+        let stalePeak: [String: [QuotaHistory.WindowPeak]] = [
+            "Claude#Weekly": [.init(resetsAt: reset.addingTimeInterval(-3 * week), maxUsed: 90)]
+        ]
+        let sessions = try [session("claude", "s1", messages: 4, cost: 2, input: 10, cacheRead: 90)]
+        let plans = InsightsEngine.plans(groups: [claudeA, claudeB], weekSessions: sessions, peaks: stalePeak, now: now)
+        XCTAssertEqual(plans.count, 2)
+        XCTAssertNil(plans[0].costPerMessage)
         XCTAssertNil(plans[1].costPerMessage)
-        XCTAssertNil(plans[1].cacheHitPercent)
+        XCTAssertNil(plans[0].lastWindowUnused)
     }
 
     func testWasteAggregatesTinyChatsAndWeightedCacheHits() throws {
