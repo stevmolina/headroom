@@ -610,6 +610,7 @@ struct WasteDetailView: View {
     @Environment(UsageStore.self) private var store
     var onBack: () -> Void
     var onSelect: (SessionRow) -> Void
+    @State private var pageHeight: CGFloat = 520
 
     var body: some View {
         let waste = InsightsEngine.waste(sessions: store.weekSessions)
@@ -642,7 +643,9 @@ struct WasteDetailView: View {
                     }
                 }
                 .padding(16)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { pageHeight = $0 }
             }
+            .frame(height: min(pageHeight, PanelSize.pageMax))
         }
     }
 

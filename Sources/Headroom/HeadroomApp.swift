@@ -58,7 +58,8 @@ final class StatusController: NSObject {
         self.store = store
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         super.init()
-        item.autosaveName = "Headroom.StatusItem"
+        item.autosaveName = ProcessInfo.processInfo.environment["HEADROOM_AUTOMATION"] == "1"
+            ? "Headroom.StatusItem.Automation" : "Headroom.StatusItem"
         item.behavior = []
         if let button = item.button {
             button.target = self
