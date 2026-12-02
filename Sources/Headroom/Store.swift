@@ -68,6 +68,10 @@ final class UsageStore {
         return sessionsSnapshot
     }
     private(set) var week: [GraphDay] = []
+    private(set) var month: [GraphDay] = []
+    private(set) var monthFetchedAt: Date?
+    private var monthAttemptedAt: Date?
+    private(set) var isRefreshingMonth = false
     private(set) var weekSessions: [SessionRow] = []
     private(set) var weekSessionsFetchedAt: Date?
     private var weekSessionsAttemptedAt: Date?
@@ -224,6 +228,10 @@ final class UsageStore {
         if forceWeekSessions || (lastWeekAttempt.map { Date().timeIntervalSince($0) } ?? .infinity) > 600 {
             refreshWeekSessions(using: tokscale)
         }
+        let lastMonthAttempt = monthAttemptedAt ?? monthFetchedAt
+        if forceWeekSessions || (lastMonthAttempt.map { Date().timeIntervalSince($0) } ?? .infinity) > 600 {
+            refreshMonthGraph(using: tokscale)
+        }
         guard !isRefreshingSessions else { return }
         isRefreshingSessions = true
         Task {
@@ -259,6 +267,27 @@ final class UsageStore {
             guard let report = try? await tokscale.sessionsWeek() else { return }
             weekSessions = report.sessions
             weekSessionsFetchedAt = Date()
+            saveCache()
+        }
+    }
+
+    /// Triggers a 30-day graph refresh when the Spend 30d view opens without data.
+    func ensureMonthLoaded() {
+        guard month.isEmpty, let tokscale else { return }
+        refreshMonthGraph(using: tokscale)
+    }
+
+    private func refreshMonthGraph(using tokscale: Tokscale) {
+        guard !isRefreshingMonth else { return }
+        isRefreshingMonth = true
+        monthAttemptedAt = Date()
+        Task {
+            defer { isRefreshingMonth = false }
+            guard let report = try? await tokscale.month(now: Date()) else { return }
+            withAnimation(.smooth(duration: 0.4)) {
+                month = report.contributions
+                monthFetchedAt = Date()
+            }
             saveCache()
         }
     }
@@ -376,17 +405,22 @@ final class UsageStore {
         var sessionsFetchedAt: Date?
         var week: [GraphDay]
         var weekFetchedAt: Date?
+        var month: [GraphDay]
+        var monthFetchedAt: Date?
         var weekSessions: [SessionRow]
         var weekSessionsFetchedAt: Date?
 
         init(usage: [ProviderUsage], usageFetchedAt: Date?, sessions: [SessionRow], sessionsFetchedAt: Date?,
-             week: [GraphDay], weekFetchedAt: Date?, weekSessions: [SessionRow], weekSessionsFetchedAt: Date?) {
+             week: [GraphDay], weekFetchedAt: Date?, month: [GraphDay], monthFetchedAt: Date?,
+             weekSessions: [SessionRow], weekSessionsFetchedAt: Date?) {
             self.usage = usage
             self.usageFetchedAt = usageFetchedAt
             self.sessions = sessions
             self.sessionsFetchedAt = sessionsFetchedAt
             self.week = week
             self.weekFetchedAt = weekFetchedAt
+            self.month = month
+            self.monthFetchedAt = monthFetchedAt
             self.weekSessions = weekSessions
             self.weekSessionsFetchedAt = weekSessionsFetchedAt
         }
@@ -399,6 +433,8 @@ final class UsageStore {
             sessionsFetchedAt = try container.decodeIfPresent(Date.self, forKey: .sessionsFetchedAt)
             week = try container.decodeIfPresent([GraphDay].self, forKey: .week) ?? []
             weekFetchedAt = try container.decodeIfPresent(Date.self, forKey: .weekFetchedAt)
+            month = try container.decodeIfPresent([GraphDay].self, forKey: .month) ?? []
+            monthFetchedAt = try container.decodeIfPresent(Date.self, forKey: .monthFetchedAt)
             weekSessions = try container.decodeIfPresent([SessionRow].self, forKey: .weekSessions) ?? []
             weekSessionsFetchedAt = try container.decodeIfPresent(Date.self, forKey: .weekSessionsFetchedAt)
         }
@@ -409,6 +445,7 @@ final class UsageStore {
     private func saveCache() {
         let cache = Cache(usage: usage, usageFetchedAt: usageFetchedAt, sessions: sessionsSnapshot,
                           sessionsFetchedAt: sessionsFetchedAt, week: week, weekFetchedAt: weekFetchedAt,
+                          month: month, monthFetchedAt: monthFetchedAt,
                           weekSessions: weekSessions, weekSessionsFetchedAt: weekSessionsFetchedAt)
         if let data = try? JSONEncoder().encode(cache) {
             try? data.write(to: Self.cacheURL, options: .atomic)
@@ -431,6 +468,8 @@ final class UsageStore {
         sessionsFetchedAt = cache.sessionsFetchedAt
         week = cache.week
         weekFetchedAt = cache.weekFetchedAt
+        month = cache.month
+        monthFetchedAt = cache.monthFetchedAt
         weekSessions = cache.weekSessions
         weekSessionsFetchedAt = cache.weekSessionsFetchedAt
     }

@@ -56,15 +56,38 @@ struct DashProviders: View {
 
     /// Screenshot helper: `HEADROOM_OPEN_TILE=1` opens the first tile.
     @State private var open: String? = ProcessInfo.processInfo.environment["HEADROOM_OPEN_TILE"] != nil ? "__first__" : nil
+    /// Active range inside Spend (`Today`, `7d`, `30d`).
+    @State private var spendRange: SpendRange = ProcessInfo.processInfo.environment["HEADROOM_SPEND_RANGE"]
+        .flatMap(SpendRange.init(command:)) ?? .today
+
+    private var barTotal: Double? {
+        guard page == .spend else { return store.today?.totals.cost }
+        switch spendRange {
+        case .today: return store.today?.totals.cost
+        case .week: return store.weekSeries.reduce(0) { $0 + $1.cost }
+        case .month:
+            let src = store.month.isEmpty ? store.week : store.month
+            return SpendTrendData.build(from: src, count: 30, now: store.now).totalCost
+        }
+    }
+
+    private var barLabel: String {
+        guard page == .spend else { return "today" }
+        switch spendRange {
+        case .today: return "today"
+        case .week: return "7d"
+        case .month: return "30d"
+        }
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            ProvidersBar(page: $page, today: store.today?.totals.cost,
+            ProvidersBar(page: $page, total: barTotal, totalLabel: barLabel,
                          planCount: store.limitGroups.filter { !$0.rows.isEmpty }.count)
             Group {
                 switch page {
                 case .providers: ProvidersPageView(appeared: appeared, onSelect: onSelect, open: $open)
-                case .spend: ProvidersSpend(appeared: appeared)
+                case .spend: ProvidersSpend(appeared: appeared, range: $spendRange)
                 case .agents: ProvidersAgents(onSelect: onSelect)
                 case .insights:
                     ProvidersInsights(appeared: appeared, mode: $insightsMode, selectedPlanID: $selectedPlanID,
@@ -84,7 +107,7 @@ struct DashProviders: View {
         }
     }
 
-    /// Automation: "tile:1", "tile:none", "hover:week:3", "hover:none".
+    /// Automation: "tile:1", "tile:none", "hover:week:3", "hover:none", "spend:30d".
     private func command(_ c: String) {
         if c.hasPrefix("tile:") {
             let arg = String(c.dropFirst(5))
@@ -95,6 +118,11 @@ struct DashProviders: View {
         } else if c.hasPrefix("hover:") {
             let arg = String(c.dropFirst(6))
             withAnimation(.easeOut(duration: 0.14)) { ProvidersHover.shared.forced = arg == "none" ? nil : arg }
+        } else if c.hasPrefix("spend:"), let r = SpendRange(command: String(c.dropFirst(6))) {
+            withAnimation(.smooth(duration: 0.25)) {
+                page = .spend
+                spendRange = r
+            }
         }
     }
 }
@@ -103,7 +131,8 @@ struct DashProviders: View {
 
 fileprivate struct ProvidersBar: View {
     @Binding var page: ProvidersPage
-    var today: Double?
+    var total: Double?
+    var totalLabel: String
     var planCount: Int
     @Namespace private var ns
 
@@ -136,13 +165,13 @@ fileprivate struct ProvidersBar: View {
                     Text("plans").font(.system(size: 10.5)).foregroundStyle(.secondary)
                 }
                 .fixedSize()
-            } else if let today {
+            } else if let total {
                 HStack(alignment: .firstTextBaseline, spacing: 3) {
-                    Text(Fmt.money(today))
+                    Text(Fmt.money(total))
                         .font(.system(size: 12, weight: .semibold))
                         .monospacedDigit()
-                        .contentTransition(.numericText(value: today))
-                    Text("today").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                        .contentTransition(.numericText(value: total))
+                    Text(totalLabel).font(.system(size: 10.5)).foregroundStyle(.secondary)
                 }
             }
         }
@@ -575,6 +604,8 @@ fileprivate struct ProvidersSlice: Identifiable {
 fileprivate struct ProvidersSpend: View {
     @Environment(UsageStore.self) private var store
     var appeared: Bool
+    @Binding var range: SpendRange
+    @Namespace private var rangeNS
     private let hover = ProvidersHover.shared
 
     private var slices: [ProvidersSlice] {
@@ -617,14 +648,61 @@ fileprivate struct ProvidersSpend: View {
         return Int(k.dropFirst(6))
     }
 
+    private var rangeBar: some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 2) {
+                ForEach(SpendRange.allCases, id: \.self) { r in
+                    let on = r == range
+                    Button {
+                        withAnimation(.smooth(duration: 0.22)) { range = r }
+                    } label: {
+                        Text(r.rawValue)
+                            .font(.system(size: 10.5, weight: on ? .semibold : .medium))
+                            .foregroundStyle(on ? .primary : .secondary)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 3.5)
+                            .background {
+                                if on {
+                                    RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                        .fill(Color(nsColor: .windowBackgroundColor))
+                                        .shadow(color: .black.opacity(0.08), radius: 1.5, y: 0.5)
+                                        .matchedGeometryEffect(id: "spend-range", in: rangeNS)
+                                }
+                            }
+                            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding(2)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.06)))
+            Spacer(minLength: 4)
+            Text(range == .today ? "By model & tool" : "Click a tool to isolate")
+                .font(.system(size: 10))
+                .foregroundStyle(.secondary)
+        }
+    }
+
     var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            rangeBar
+            if range == .today {
+                todayBody
+            } else {
+                SpendTrendView(range: range, appeared: appeared)
+            }
+        }
+        .animation(.smooth(duration: 0.22), value: range)
+    }
+
+    private var todayBody: some View {
         let slices = slices
         let total = slices.reduce(0) { $0 + $1.cost }
         let focus = hoveredSlice.flatMap { slices.indices.contains($0) ? slices[$0] : nil }
         let tools = tools
         let toolMax = max(tools.first?.cost ?? 1, 0.01)
 
-        VStack(alignment: .leading, spacing: 16) {
+        return VStack(alignment: .leading, spacing: 16) {
             HStack(alignment: .center, spacing: 18) {
                 ZStack {
                     ProvidersDonut(slices: slices, total: total, appeared: appeared, focus: hoveredSlice)

@@ -408,6 +408,52 @@ extension HeadroomTests {
         XCTAssertTrue(empty.byProvider.isEmpty)
     }
 
+    func testSpendTrendAggregatesDaysToolsAndTokens() throws {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        let now = try XCTUnwrap(f.date(from: "2026-12-02"))
+        let json = """
+        {
+          "contributions": [
+            {
+              "date": "2026-12-01",
+              "totals": {"tokens": 3000, "cost": 30.0, "messages": 12},
+              "clients": [
+                {"client": "claude", "modelId": "claude-opus-5-5", "cost": 20.0, "messages": 8,
+                 "tokens": {"input": 500, "output": 500, "cacheRead": 1000, "cacheWrite": 0, "reasoning": 0}},
+                {"client": "codex", "modelId": "gpt-6-luna", "cost": 10.0, "messages": 4,
+                 "tokens": {"input": 400, "output": 600, "cacheRead": 0, "cacheWrite": 0, "reasoning": 0}}
+              ]
+            },
+            {
+              "date": "2026-12-02",
+              "totals": {"tokens": 5000, "cost": 70.0, "messages": 20},
+              "clients": [
+                {"client": "claude", "modelId": "claude-sonnet-5-5", "cost": 70.0, "messages": 20}
+              ]
+            }
+          ]
+        }
+        """
+        let report = try JSONDecoder().decode(GraphReport.self, from: Data(json.utf8))
+        let trend = SpendTrendData.build(from: report.contributions, count: 7, now: now)
+
+        XCTAssertEqual(trend.dates.count, 7)
+        XCTAssertEqual(trend.totalCost, 100.0, accuracy: 0.001)
+        XCTAssertEqual(trend.totalTokens, 8000)
+        XCTAssertEqual(trend.totalMessages, 32)
+        XCTAssertEqual(trend.peakDayCost, 70.0, accuracy: 0.001)
+        XCTAssertEqual(trend.yMax, 100.0)
+        XCTAssertEqual(trend.tools.map(\.id), ["Claude Code", "Codex"])
+        XCTAssertEqual(trend.tools[0].cost, 90.0, accuracy: 0.001)
+        XCTAssertEqual(trend.tools[0].share, 90.0, accuracy: 0.001)
+        XCTAssertEqual(trend.tools[0].tokens, 2000)
+        XCTAssertEqual(trend.tools[0].daily, [0, 0, 0, 0, 0, 20, 70])
+        XCTAssertEqual(trend.tools[1].daily, [0, 0, 0, 0, 0, 10, 0])
+    }
+
     private func quotaRow(_ provider: String, _ label: String, used: Double, resetsAt: Date? = nil) -> LimitRow {
         .init(id: provider + "#" + label, metric: label, remaining: 100 - used, used: used,
               resetsAt: resetsAt, runsOutIn: nil, pace: nil, rawLabel: label)
