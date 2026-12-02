@@ -843,6 +843,7 @@ fileprivate struct ProvidersWeek: View {
 fileprivate struct ProvidersAgents: View {
     @Environment(UsageStore.self) private var store
     var onSelect: (SessionRow) -> Void
+    @State private var layout = AgentsLayout.initial
 
     private struct ToolGroup: Identifiable {
         var id: String
@@ -862,8 +863,23 @@ fileprivate struct ProvidersAgents: View {
             }
             .sorted { $0.total > $1.total }
 
+        Group {
+            switch layout {
+            case .tiles: AgentsTiles(sessions: sessions, live: live, now: store.now, onSelect: onSelect)
+            case .projects: AgentsProjects(sessions: sessions, live: live, onSelect: onSelect)
+            case .timeline: AgentsTimeline(sessions: sessions, live: live, now: store.now, onSelect: onSelect)
+            case .list: list(groups: groups, live: live, empty: sessions.isEmpty)
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .headroomCommand)) { note in
+            if let c = note.object as? String, c.hasPrefix("agents:"),
+               let l = AgentsLayout(rawValue: String(c.dropFirst(7))) { layout = l }
+        }
+    }
+
+    private func list(groups: [ToolGroup], live: [SessionRow], empty: Bool) -> some View {
         VStack(alignment: .leading, spacing: 16) {
-            if sessions.isEmpty {
+            if empty {
                 Text("No agent sessions yet today")
                     .font(.system(size: 11.5)).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
