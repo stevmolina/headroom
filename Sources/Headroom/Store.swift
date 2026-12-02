@@ -371,6 +371,20 @@ final class UsageStore {
         return week.first { $0.date == key }
     }
 
+    /// The graph entry for one calendar day, when tokscale reported any spend.
+    func graphDay(on date: Date) -> GraphDay? {
+        Self.graphDay(in: week, on: date) ?? Self.graphDay(in: month, on: date)
+    }
+
+    nonisolated static func graphDay(in days: [GraphDay], on date: Date) -> GraphDay? {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        let key = f.string(from: date)
+        return days.first { $0.date == key }
+    }
+
     /// The last seven days, oldest first, with zero-cost days filled in.
     var weekSeries: [(date: Date, cost: Double)] {
         let cal = Calendar.current

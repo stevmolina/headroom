@@ -59,11 +59,23 @@ struct DashProviders: View {
     /// Active range inside Spend (`Today`, `7d`, `30d`).
     @State private var spendRange: SpendRange = ProcessInfo.processInfo.environment["HEADROOM_SPEND_RANGE"]
         .flatMap(SpendRange.init(command:)) ?? .today
+    /// Day picked in the Spend "Last 7 days" chart; nil shows today.
+    @State private var spendDay: Date?
+
+    private static let shortDayFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("EEE d")
+        return f
+    }()
 
     private var barTotal: Double? {
         guard page == .spend else { return store.today?.totals.cost }
         switch spendRange {
-        case .today: return store.today?.totals.cost
+        case .today:
+            if let spendDay, !Calendar.current.isDateInToday(spendDay) {
+                return store.graphDay(on: spendDay)?.totals.cost ?? 0
+            }
+            return store.today?.totals.cost
         case .week: return store.weekSeries.reduce(0) { $0 + $1.cost }
         case .month:
             let src = store.month.isEmpty ? store.week : store.month
@@ -74,7 +86,11 @@ struct DashProviders: View {
     private var barLabel: String {
         guard page == .spend else { return "today" }
         switch spendRange {
-        case .today: return "today"
+        case .today:
+            if let spendDay, !Calendar.current.isDateInToday(spendDay) {
+                return Self.shortDayFormat.string(from: spendDay).lowercased()
+            }
+            return "today"
         case .week: return "7d"
         case .month: return "30d"
         }
@@ -87,7 +103,7 @@ struct DashProviders: View {
             Group {
                 switch page {
                 case .providers: ProvidersPageView(appeared: appeared, onSelect: onSelect, open: $open)
-                case .spend: ProvidersSpend(appeared: appeared, range: $spendRange)
+                case .spend: ProvidersSpend(appeared: appeared, range: $spendRange, selectedDay: $spendDay)
                 case .agents: ProvidersAgents(onSelect: onSelect)
                 case .insights:
                     ProvidersInsights(appeared: appeared, mode: $insightsMode, selectedPlanID: $selectedPlanID,
@@ -104,10 +120,14 @@ struct DashProviders: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .headroomPanelClosed)) { _ in
             ProvidersHover.shared.key = nil
+            spendDay = nil
+        }
+        .onChange(of: spendRange) { _, newValue in
+            if newValue != .today { spendDay = nil }
         }
     }
 
-    /// Automation: "tile:1", "tile:none", "hover:week:3", "hover:none", "spend:30d".
+    /// Automation: "tile:1", "tile:none", "hover:week:3", "hover:none", "spend:30d", "day:4".
     private func command(_ c: String) {
         if c.hasPrefix("tile:") {
             let arg = String(c.dropFirst(5))
@@ -122,6 +142,19 @@ struct DashProviders: View {
             withAnimation(.smooth(duration: 0.25)) {
                 page = .spend
                 spendRange = r
+            }
+        } else if c.hasPrefix("day:") {
+            let arg = String(c.dropFirst(4))
+            let series = store.weekSeries
+            withAnimation(.smooth(duration: 0.25)) {
+                page = .spend
+                spendRange = .today
+                if arg == "today" || arg == "none" {
+                    spendDay = nil
+                } else if let idx = Int(arg), series.indices.contains(idx) {
+                    let d = series[idx].date
+                    spendDay = Calendar.current.isDateInToday(d) ? nil : d
+                }
             }
         }
     }
@@ -605,11 +638,28 @@ fileprivate struct ProvidersSpend: View {
     @Environment(UsageStore.self) private var store
     var appeared: Bool
     @Binding var range: SpendRange
+    @Binding var selectedDay: Date?
     @Namespace private var rangeNS
     private let hover = ProvidersHover.shared
 
+    /// The day on show: the picked day when one is selected, otherwise today.
+    private var day: GraphDay? {
+        if let selectedDay { return store.graphDay(on: selectedDay) }
+        return store.today
+    }
+
+    private var isPickedPastDay: Bool {
+        selectedDay.map { !Calendar.current.isDateInToday($0) } ?? false
+    }
+
+    private static let pickedDayFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("EEEE d")
+        return f
+    }()
+
     private var slices: [ProvidersSlice] {
-        guard let clients = store.today?.clients else { return [] }
+        guard let clients = day?.clients else { return [] }
         var byModel: [String: Double] = [:]
         for c in clients { byModel[c.modelId, default: 0] += c.cost }
         let sorted = byModel.filter { $0.value > 0 }.sorted { $0.value > $1.value }
@@ -631,7 +681,7 @@ fileprivate struct ProvidersSpend: View {
     }
 
     private var tools: [(id: String, cost: Double, messages: Int)] {
-        guard let clients = store.today?.clients else { return [] }
+        guard let clients = day?.clients else { return [] }
         var by: [String: (Double, Int)] = [:]
         for c in clients {
             let key = Fmt.client(c.client)
@@ -703,15 +753,35 @@ fileprivate struct ProvidersSpend: View {
         let toolMax = max(tools.first?.cost ?? 1, 0.01)
 
         return VStack(alignment: .leading, spacing: 16) {
+            if isPickedPastDay, let selectedDay {
+                HStack(spacing: 6) {
+                    Image(systemName: "calendar").font(.system(size: 10.5))
+                    Text(Self.pickedDayFormat.string(from: selectedDay))
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Text("· \(Fmt.money(day?.totals.cost ?? 0)) · \(Fmt.tokens(day?.totals.tokens ?? 0))")
+                        .font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
+                    Spacer(minLength: 4)
+                    Button {
+                        withAnimation(.smooth(duration: 0.25)) { self.selectedDay = nil }
+                    } label: {
+                        Text("Today")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Capsule().fill(Color.primary.opacity(0.08)))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
             HStack(alignment: .center, spacing: 18) {
                 ZStack {
                     ProvidersDonut(slices: slices, total: total, appeared: appeared, focus: hoveredSlice)
                     VStack(spacing: 1) {
-                        Text(Fmt.money(focus?.cost ?? store.today?.totals.cost ?? total))
+                        Text(Fmt.money(focus?.cost ?? day?.totals.cost ?? total))
                             .font(.system(size: 24, weight: .semibold, design: .rounded))
                             .monospacedDigit()
                             .contentTransition(.numericText())
-                        Text(focus.map { $0.name } ?? Fmt.tokens(store.today?.totals.tokens ?? 0))
+                        Text(focus.map { $0.name } ?? Fmt.tokens(day?.totals.tokens ?? 0))
                             .font(.system(size: 10.5))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
@@ -724,7 +794,8 @@ fileprivate struct ProvidersSpend: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     if slices.isEmpty {
-                        Text("No spend yet today").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        Text(isPickedPastDay ? "No spend that day" : "No spend yet today")
+                            .font(.system(size: 11.5)).foregroundStyle(.secondary)
                     }
                     ForEach(Array(slices.enumerated()), id: \.element.id) { i, s in
                         let key = "slice:\(i)"
@@ -780,8 +851,9 @@ fileprivate struct ProvidersSpend: View {
                 }
             }
 
-            ProvidersWeek(series: store.weekSeries, appeared: appeared)
+            ProvidersWeek(series: store.weekSeries, appeared: appeared, selectedDay: $selectedDay)
         }
+        .animation(.smooth(duration: 0.25), value: selectedDay)
     }
 }
 
@@ -843,11 +915,30 @@ fileprivate struct ProvidersDonut: View {
     }
 }
 
-/// The last 7 days. Hovering a day shows its spend in the header.
+/// The last 7 days. Hovering a day shows its spend in the header;
+/// clicking one loads that day into the Spend stats above.
 fileprivate struct ProvidersWeek: View {
     var series: [(date: Date, cost: Double)]
     var appeared: Bool
+    @Binding var selectedDay: Date?
     private let hover = ProvidersHover.shared
+
+    private var selected: Int? {
+        guard let selectedDay else { return nil }
+        return series.firstIndex { Calendar.current.isDate($0.date, inSameDayAs: selectedDay) }
+    }
+
+    private func pick(_ day: Date) {
+        withAnimation(.smooth(duration: 0.25)) {
+            if Calendar.current.isDateInToday(day) {
+                selectedDay = nil
+            } else if let current = selectedDay, Calendar.current.isDate(current, inSameDayAs: day) {
+                selectedDay = nil
+            } else {
+                selectedDay = day
+            }
+        }
+    }
 
     private static let short: DateFormatter = {
         let f = DateFormatter()
@@ -869,6 +960,7 @@ fileprivate struct ProvidersWeek: View {
         let maxCost = max(series.map(\.cost).max() ?? 1, 0.01)
         let total = series.reduce(0) { $0 + $1.cost }
         let h = hovered.flatMap { series.indices.contains($0) ? $0 : nil }
+        let active = h ?? selected
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 Text("LAST 7 DAYS")
@@ -876,10 +968,10 @@ fileprivate struct ProvidersWeek: View {
                     .tracking(0.7)
                     .foregroundStyle(.secondary)
                 Spacer()
-                if let h {
-                    Text("\(Self.long.string(from: series[h].date)) · ")
+                if let active {
+                    Text("\(Self.long.string(from: series[active].date)) · ")
                         .font(.system(size: 10.5)).foregroundStyle(.secondary)
-                    + Text(Fmt.money(series[h].cost))
+                    + Text(Fmt.money(series[active].cost))
                         .font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.primary)
                 } else {
                     Text("\(Fmt.money(total)) · avg \(Fmt.money(total / Double(max(series.count, 1))))")
@@ -890,22 +982,35 @@ fileprivate struct ProvidersWeek: View {
             HStack(alignment: .bottom, spacing: 0) {
                 ForEach(Array(series.enumerated()), id: \.offset) { i, day in
                     let isToday = i == series.count - 1
-                    let on = h == i
-                    VStack(spacing: 5) {
-                        ZStack(alignment: .bottom) {
-                            RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                .fill(ProviderPalette.accent.opacity(on ? 0.2 : 0.1))
-                            RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                .fill(ProviderPalette.accent.opacity(on ? 1 : isToday ? 0.88 : 0.42))
-                                .frame(height: max(2, 46 * CGFloat(appeared ? day.cost / maxCost : 0)))
+                    let isPicked = selected == i
+                    let on = h == i || isPicked
+                    Button {
+                        pick(day.date)
+                    } label: {
+                        VStack(spacing: 5) {
+                            ZStack(alignment: .bottom) {
+                                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                    .fill(ProviderPalette.accent.opacity(on ? 0.2 : 0.1))
+                                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                    .fill(ProviderPalette.accent.opacity(on ? 1 : isToday && selected == nil ? 0.88 : 0.42))
+                                    .frame(height: max(2, 46 * CGFloat(appeared ? day.cost / maxCost : 0)))
+                            }
+                            .frame(width: 22, height: 46)
+                            .overlay {
+                                if isPicked {
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .strokeBorder(ProviderPalette.accent, lineWidth: 1.5)
+                                        .padding(-2)
+                                }
+                            }
+                            Text(Self.short.string(from: day.date))
+                                .font(.system(size: 9, weight: isToday || on ? .semibold : .regular))
+                                .foregroundStyle(on ? .primary : .secondary)
                         }
-                        .frame(width: 22, height: 46)
-                        Text(Self.short.string(from: day.date))
-                            .font(.system(size: 9, weight: isToday || on ? .semibold : .regular))
-                            .foregroundStyle(on || isToday ? .secondary : .secondary)
+                        .frame(maxWidth: .infinity)
+                        .contentShape(Rectangle())
                     }
-                    .frame(maxWidth: .infinity)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
                     .onHover { inside in inside ? hover.enter("week:\(i)", delay: 0) : hover.leave("week:\(i)") }
                 }
             }

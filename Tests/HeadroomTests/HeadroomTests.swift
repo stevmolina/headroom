@@ -452,6 +452,11 @@ extension HeadroomTests {
         XCTAssertEqual(trend.tools[0].tokens, 2000)
         XCTAssertEqual(trend.tools[0].daily, [0, 0, 0, 0, 0, 20, 70])
         XCTAssertEqual(trend.tools[1].daily, [0, 0, 0, 0, 0, 10, 0])
+
+        let dec1 = try XCTUnwrap(f.date(from: "2026-12-01"))
+        let nov29 = try XCTUnwrap(f.date(from: "2026-11-29"))
+        XCTAssertEqual(UsageStore.graphDay(in: report.contributions, on: dec1)?.totals.cost, 30.0)
+        XCTAssertNil(UsageStore.graphDay(in: report.contributions, on: nov29))
     }
 
     private func quotaRow(_ provider: String, _ label: String, used: Double, resetsAt: Date? = nil) -> LimitRow {
