@@ -75,6 +75,18 @@ struct Tokscale: Sendable {
         try await decode(GraphReport.self, args: ["graph", "--week", "--no-spinner"], timeout: 120)
     }
 
+    func month(now: Date = Date()) async throws -> GraphReport {
+        let cal = Calendar.current
+        let end = cal.startOfDay(for: now)
+        let start = cal.date(byAdding: .day, value: -29, to: end) ?? end
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd"
+        let args = ["graph", "--since", f.string(from: start), "--until", f.string(from: end), "--no-spinner"]
+        return try await decode(GraphReport.self, args: args, timeout: 120)
+    }
+
     // MARK: - Process plumbing
 
     private func decode<T: Decodable>(_ type: T.Type, args: [String], timeout: TimeInterval) async throws -> T {

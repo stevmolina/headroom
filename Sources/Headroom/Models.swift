@@ -115,11 +115,24 @@ struct GraphDay: Codable, Hashable {
         var messages: Int
     }
 
+    struct TokenCounts: Codable, Hashable {
+        var input: Int = 0
+        var output: Int = 0
+        var cacheRead: Int = 0
+        var cacheWrite: Int = 0
+        var reasoning: Int = 0
+
+        var total: Int { input + output + cacheRead + cacheWrite + reasoning }
+    }
+
     struct ClientModel: Codable, Hashable {
         var client: String
         var modelId: String
         var cost: Double
         var messages: Int
+        var tokens: TokenCounts?
+
+        var totalTokens: Int { tokens?.total ?? 0 }
     }
 
     var date: String
