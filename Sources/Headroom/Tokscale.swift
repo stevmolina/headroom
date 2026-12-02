@@ -67,6 +67,10 @@ struct Tokscale: Sendable {
         try await decode(SessionsReport.self, args: ["sessions", "--json", "--today", "--no-spinner"], timeout: 120)
     }
 
+    func sessionsWeek() async throws -> SessionsReport {
+        try await decode(SessionsReport.self, args: ["sessions", "--json", "--week", "--no-spinner"], timeout: 120)
+    }
+
     func week() async throws -> GraphReport {
         try await decode(GraphReport.self, args: ["graph", "--week", "--no-spinner"], timeout: 120)
     }

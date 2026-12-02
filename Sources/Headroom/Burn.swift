@@ -8,14 +8,39 @@ struct QuotaHistory: Codable {
         var resetsAt: Date?
     }
 
+    struct WindowPeak: Codable, Equatable {
+        var resetsAt: Date
+        var maxUsed: Double
+    }
+
     /// Samples per metric id, oldest first, about five minutes apart.
     var samples: [String: [Sample]] = [:]
+
+    var windowPeaks: [String: [WindowPeak]] = [:]
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        samples = try container.decodeIfPresent([String: [Sample]].self, forKey: .samples) ?? [:]
+        windowPeaks = try container.decodeIfPresent([String: [WindowPeak]].self, forKey: .windowPeaks) ?? [:]
+    }
 
     mutating func record(_ usage: [ProviderUsage], at: Date) {
         for card in usage {
             let id = card.provider + (card.account?.label.map { "/" + $0 } ?? "")
             for m in card.metrics {
-                record(id: id + "#" + m.label, sample: Sample(at: at, used: m.usedPercent, resetsAt: m.resetsAt))
+                let metricID = id + "#" + m.label
+                record(id: metricID, sample: Sample(at: at, used: m.usedPercent, resetsAt: m.resetsAt))
+                guard let resetsAt = m.resetsAt, (Burn.windowLength(label: m.label) ?? 0) >= 86400 else { continue }
+                var peaks = windowPeaks[metricID] ?? []
+                if let index = peaks.lastIndex(where: { abs($0.resetsAt.timeIntervalSince(resetsAt)) < 600 }) {
+                    peaks[index].maxUsed = max(peaks[index].maxUsed, m.usedPercent)
+                } else {
+                    peaks.append(WindowPeak(resetsAt: resetsAt, maxUsed: m.usedPercent))
+                    peaks.sort { $0.resetsAt < $1.resetsAt }
+                }
+                windowPeaks[metricID] = Array(peaks.suffix(8))
             }
         }
     }
@@ -108,6 +133,10 @@ enum Burn {
         let left = resetsAt.timeIntervalSince(now)
         guard left > 0, left <= window * 1.05 else { return nil }
         return min(100, left / window * 100)
+    }
+
+    static func elapsedPercent(label: String, resetsAt: Date?, now: Date) -> Double? {
+        pace(label: label, resetsAt: resetsAt, now: now).map { min(100, max(0, 100 - $0)) }
     }
 
     private static func sameWindow(_ a: Date?, _ b: Date?) -> Bool {

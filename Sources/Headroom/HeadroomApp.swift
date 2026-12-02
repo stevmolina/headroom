@@ -111,8 +111,8 @@ final class StatusController: NSObject {
     private func render() {
         withObservationTracking {
             drawPill()
-        } onChange: {
-            Task { @MainActor [weak self] in self?.render() }
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.render() }
         }
     }
 

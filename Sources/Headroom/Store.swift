@@ -68,6 +68,9 @@ final class UsageStore {
         return sessionsSnapshot
     }
     private(set) var week: [GraphDay] = []
+    private(set) var weekSessions: [SessionRow] = []
+    private(set) var weekSessionsFetchedAt: Date?
+    private(set) var isRefreshingWeekSessions = false
 
     private(set) var usageFetchedAt: Date?
     private(set) var sessionsFetchedAt: Date?
@@ -144,7 +147,7 @@ final class UsageStore {
 
     func refreshAll() {
         refreshUsage()
-        refreshActivity()
+        refreshActivity(forceWeekSessions: true)
     }
 
     private func resolveTokscale() {
@@ -214,9 +217,12 @@ final class UsageStore {
         }
     }
 
-    func refreshActivity() {
-        guard !isRefreshingSessions else { return }
+    func refreshActivity(forceWeekSessions: Bool = false) {
         guard let tokscale else { return }
+        if forceWeekSessions || (weekSessionsFetchedAt.map { Date().timeIntervalSince($0) } ?? .infinity) > 600 {
+            refreshWeekSessions(using: tokscale)
+        }
+        guard !isRefreshingSessions else { return }
         isRefreshingSessions = true
         Task {
             defer { isRefreshingSessions = false }
@@ -241,7 +247,22 @@ final class UsageStore {
         }
     }
 
+    // Keep the slower scan independent so today's activity can appear first.
+    private func refreshWeekSessions(using tokscale: Tokscale) {
+        guard !isRefreshingWeekSessions else { return }
+        isRefreshingWeekSessions = true
+        Task {
+            defer { isRefreshingWeekSessions = false }
+            guard let report = try? await tokscale.sessionsWeek() else { return }
+            weekSessions = report.sessions
+            weekSessionsFetchedAt = Date()
+            saveCache()
+        }
+    }
+
     // MARK: - Derived: limits
+
+    var windowPeaks: [String: [QuotaHistory.WindowPeak]] { history.windowPeaks }
 
     var limitGroups: [LimitGroup] {
         usage.map { card in
@@ -304,6 +325,10 @@ final class UsageStore {
 
     // MARK: - Derived: activity
 
+    func session(by id: String) -> SessionRow? {
+        sessions.first { $0.id == id } ?? weekSessions.first { $0.id == id }
+    }
+
     /// Sessions with a message in the last few minutes: agents working now.
     var liveSessions: [SessionRow] {
         sessions.filter { now.timeIntervalSince($0.lastActive) < 5 * 60 }
@@ -348,13 +373,40 @@ final class UsageStore {
         var sessionsFetchedAt: Date?
         var week: [GraphDay]
         var weekFetchedAt: Date?
+        var weekSessions: [SessionRow]
+        var weekSessionsFetchedAt: Date?
+
+        init(usage: [ProviderUsage], usageFetchedAt: Date?, sessions: [SessionRow], sessionsFetchedAt: Date?,
+             week: [GraphDay], weekFetchedAt: Date?, weekSessions: [SessionRow], weekSessionsFetchedAt: Date?) {
+            self.usage = usage
+            self.usageFetchedAt = usageFetchedAt
+            self.sessions = sessions
+            self.sessionsFetchedAt = sessionsFetchedAt
+            self.week = week
+            self.weekFetchedAt = weekFetchedAt
+            self.weekSessions = weekSessions
+            self.weekSessionsFetchedAt = weekSessionsFetchedAt
+        }
+
+        init(from decoder: Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            usage = try container.decodeIfPresent([ProviderUsage].self, forKey: .usage) ?? []
+            usageFetchedAt = try container.decodeIfPresent(Date.self, forKey: .usageFetchedAt)
+            sessions = try container.decodeIfPresent([SessionRow].self, forKey: .sessions) ?? []
+            sessionsFetchedAt = try container.decodeIfPresent(Date.self, forKey: .sessionsFetchedAt)
+            week = try container.decodeIfPresent([GraphDay].self, forKey: .week) ?? []
+            weekFetchedAt = try container.decodeIfPresent(Date.self, forKey: .weekFetchedAt)
+            weekSessions = try container.decodeIfPresent([SessionRow].self, forKey: .weekSessions) ?? []
+            weekSessionsFetchedAt = try container.decodeIfPresent(Date.self, forKey: .weekSessionsFetchedAt)
+        }
     }
 
     private static var cacheURL: URL { AppPaths.support.appendingPathComponent("cache.json") }
 
     private func saveCache() {
         let cache = Cache(usage: usage, usageFetchedAt: usageFetchedAt, sessions: sessionsSnapshot,
-                          sessionsFetchedAt: sessionsFetchedAt, week: week, weekFetchedAt: weekFetchedAt)
+                          sessionsFetchedAt: sessionsFetchedAt, week: week, weekFetchedAt: weekFetchedAt,
+                          weekSessions: weekSessions, weekSessionsFetchedAt: weekSessionsFetchedAt)
         if let data = try? JSONEncoder().encode(cache) {
             try? data.write(to: Self.cacheURL, options: .atomic)
         }
@@ -376,6 +428,8 @@ final class UsageStore {
         sessionsFetchedAt = cache.sessionsFetchedAt
         week = cache.week
         weekFetchedAt = cache.weekFetchedAt
+        weekSessions = cache.weekSessions
+        weekSessionsFetchedAt = cache.weekSessionsFetchedAt
     }
 }
 

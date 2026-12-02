@@ -200,3 +200,174 @@ final class HeadroomTests: XCTestCase {
         }
     }
 }
+
+extension HeadroomTests {
+    func testElapsedPercentFollowsTheKnownWindowAndClampsAtReset() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        XCTAssertEqual(try XCTUnwrap(Burn.elapsedPercent(label: "Session", resetsAt: now.addingTimeInterval(3600), now: now)),
+                       80, accuracy: 0.001)
+        XCTAssertEqual(Burn.elapsedPercent(label: "5h", resetsAt: now.addingTimeInterval(5 * 3600 + 60), now: now), 0)
+        XCTAssertNil(Burn.elapsedPercent(label: "5h", resetsAt: now.addingTimeInterval(6 * 3600), now: now))
+        XCTAssertNil(Burn.elapsedPercent(label: "5h", resetsAt: now, now: now))
+        XCTAssertNil(Burn.elapsedPercent(label: "5h", resetsAt: nil, now: now))
+        XCTAssertNil(Burn.elapsedPercent(label: "unknown", resetsAt: now.addingTimeInterval(3600), now: now))
+    }
+
+    func testWindowPeaksTrackEveryPollAndKeepEightLongWindows() throws {
+        var history = QuotaHistory()
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        let week: TimeInterval = 7 * 86400
+        let reset = start.addingTimeInterval(week)
+        func metric(_ label: String, _ used: Double, _ resetsAt: Date?) -> ProviderUsage.Metric {
+            .init(label: label, usedPercent: used, remainingPercent: 100 - used, remainingLabel: nil, resetsAt: resetsAt)
+        }
+        func usage(_ used: Double, reset: Date) -> [ProviderUsage] {
+            [.init(provider: "Antigravity", plan: "Pro", account: .init(id: "g", label: "Gemini Models"),
+                   metrics: [metric("Weekly", used, reset), metric("5h", used, reset), metric("Daily", used, nil)],
+                   resetCredits: nil)]
+        }
+
+        history.record(usage(10, reset: reset), at: start)
+        history.record(usage(66, reset: reset.addingTimeInterval(599)), at: start.addingTimeInterval(60))
+        history.record(usage(50, reset: reset), at: start.addingTimeInterval(120))
+        let key = "Antigravity/Gemini Models#Weekly"
+        XCTAssertEqual(history.samples[key]?.last?.used, 50)
+        XCTAssertEqual(history.windowPeaks[key], [.init(resetsAt: reset, maxUsed: 66)])
+        XCTAssertNil(history.windowPeaks["Antigravity/Gemini Models#5h"])
+        XCTAssertNil(history.windowPeaks["Antigravity/Gemini Models#Daily"])
+
+        let nextReset = reset.addingTimeInterval(week)
+        history.record(usage(4, reset: nextReset), at: reset)
+        XCTAssertEqual(history.windowPeaks[key]?.map(\.maxUsed), [66, 4])
+
+        for index in 2...9 {
+            let offset = Double(index) * week
+            history.record(usage(Double(index), reset: reset.addingTimeInterval(offset)), at: start.addingTimeInterval(offset))
+        }
+        XCTAssertEqual(history.windowPeaks[key]?.map(\.maxUsed), (2...9).map(Double.init))
+        let restored = try JSONDecoder().decode(QuotaHistory.self, from: JSONEncoder().encode(history))
+        XCTAssertEqual(restored.windowPeaks, history.windowPeaks)
+        XCTAssertEqual(restored.samples, history.samples)
+    }
+
+    func testLegacyQuotaHistoryLoadsSamplesWithoutWindowPeaks() throws {
+        let json = #"{"samples":{"Codex#Weekly":[{"at":100,"used":42,"resetsAt":200}]}}"#
+        let history = try JSONDecoder().decode(QuotaHistory.self, from: Data(json.utf8))
+        XCTAssertEqual(history.samples["Codex#Weekly"]?.first?.used, 42)
+        XCTAssertEqual(history.samples["Codex#Weekly"]?.first?.resetsAt, Date(timeIntervalSinceReferenceDate: 200))
+        XCTAssertTrue(history.windowPeaks.isEmpty)
+    }
+
+    func testPlansNormalizeByTheirOwnWindowAndSortByStatus() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let week: TimeInterval = 7 * 86400
+        let reset = now.addingTimeInterval(week * 0.63)
+        let hot = quotaRow("Claude", "Weekly", used: 47, resetsAt: reset)
+        let other = quotaRow("Claude", "5h", used: 15, resetsAt: now.addingTimeInterval(3600))
+        let groups = [
+            plan("Grok", [quotaRow("Grok", "Weekly", used: 0, resetsAt: reset)]),
+            plan("Cursor", [quotaRow("Cursor", "Weekly", used: 11, resetsAt: now.addingTimeInterval(week * 0.6))]),
+            plan("Antigravity", [quotaRow("Antigravity", "Weekly", used: 0, resetsAt: now.addingTimeInterval(week * 0.95)),
+                                 quotaRow("Antigravity", "5h", used: 5, resetsAt: now.addingTimeInterval(3600))]),
+            plan("Codex", [quotaRow("Codex", "Weekly", used: 45, resetsAt: now.addingTimeInterval(week * 0.5))]),
+            plan("OpenCode", [quotaRow("OpenCode", "Monthly", used: 22, resetsAt: now.addingTimeInterval(86400)),
+                              quotaRow("OpenCode", "Week", used: 33, resetsAt: now.addingTimeInterval(week * 0.5))]),
+            plan("Claude", [other, hot]),
+            plan("Muse", [quotaRow("Muse", "Day", used: 40, resetsAt: now.addingTimeInterval(86400 * 0.9))])
+        ]
+        let peaks: [String: [QuotaHistory.WindowPeak]] = [
+            hot.id: [.init(resetsAt: reset.addingTimeInterval(30), maxUsed: 47),
+                     .init(resetsAt: reset.addingTimeInterval(-week), maxUsed: 66),
+                     .init(resetsAt: reset.addingTimeInterval(-2 * week), maxUsed: 88)]
+        ]
+        let plans = InsightsEngine.plans(groups: groups, weekSessions: [], peaks: peaks, now: now)
+        XCTAssertEqual(plans.map(\.id), ["Muse", "Claude", "Codex", "OpenCode", "Cursor", "Antigravity", "Grok"])
+        XCTAssertEqual(plans.map(\.status), [.hot, .hot, .onTrack, .underused, .underused, .fresh, .untouched])
+        XCTAssertEqual(plans[0].projectedPercent, 250)
+        XCTAssertEqual(plans[1].primaryMetric, "Weekly")
+        XCTAssertEqual(try XCTUnwrap(plans[1].paceRatio), 1.27, accuracy: 0.001)
+        XCTAssertEqual(try XCTUnwrap(plans[1].projectedPercent), 127.027, accuracy: 0.001)
+        XCTAssertEqual(plans[1].subQuotas, [.init(label: "5h", used: 15)])
+        XCTAssertEqual(plans[1].lastWindowUnused, 34)
+        XCTAssertEqual(plans[3].primaryMetric, "Week")
+        XCTAssertEqual(try XCTUnwrap(plans[3].paceRatio), 0.66, accuracy: 0.001)
+        XCTAssertEqual(plans[3].badgeText, "~34% unused")
+        XCTAssertNil(plans[5].paceRatio)
+        XCTAssertNil(plans[5].projectedPercent)
+        XCTAssertEqual(plans[5].badgeText, "New · 5h 5%")
+        XCTAssertEqual(plans[6].badgeText, "Untouched")
+    }
+
+    func testPlansFallbackToLongestThenFirstMetricAndMatchWeeklyEfficiency() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        var claude = plan("Claude", [quotaRow("Claude", "Session", used: 1),
+                                    quotaRow("Claude", "Monthly", used: 8)])
+        claude.plan = "Max"
+        let cursor = plan("Cursor", [quotaRow("Cursor", "Included", used: 2),
+                                     quotaRow("Cursor", "Extra", used: 10)])
+        let sessions = try [
+            session("claude", "a", messages: 4, cost: 0.25, input: 4, cacheWrite: 1, cacheRead: 95),
+            session("claude", "b", messages: 2, cost: 0.25),
+            session("codex", "c", messages: 6, cost: 5)
+        ]
+        let plans = InsightsEngine.plans(groups: [cursor, claude], weekSessions: sessions, peaks: [:], now: now)
+        XCTAssertEqual(plans.map(\.primaryMetric), ["Monthly", "Included"])
+        XCTAssertEqual(plans.map(\.status), [.onTrack, .untouched])
+        XCTAssertNil(plans[0].paceRatio)
+        XCTAssertEqual(plans[0].subtitle, "Max")
+        XCTAssertEqual(plans[0].weekSpend, 0.5)
+        XCTAssertEqual(plans[0].weekMessages, 6)
+        XCTAssertEqual(try XCTUnwrap(plans[0].costPerMessage), 0.0833, accuracy: 0.0001)
+        XCTAssertEqual(plans[0].cacheHitPercent, 95)
+        XCTAssertNil(plans[1].costPerMessage)
+        XCTAssertNil(plans[1].cacheHitPercent)
+    }
+
+    func testWasteAggregatesTinyChatsAndWeightedCacheHits() throws {
+        let sessions = try [
+            session("claude", "low", messages: 2, cost: 0.10),
+            session("codex", "large", messages: 3, cost: 10, input: 10, cacheRead: 190),
+            session("claude", "tiny", messages: 1, cost: 2, input: 15, cacheWrite: 15, cacheRead: 10),
+            session("antigravity-cli", "one", messages: 2, cost: 3, input: 20, cacheRead: 20),
+            session("antigravity-extension", "two", messages: 0, cost: 1),
+            session("codex", "cold", messages: 2, cost: 0.50, cacheWrite: 10),
+            session("cursor", "boundary", messages: 1, cost: 0.05, input: 10),
+            session("cursor", "free", messages: 1, cost: 0)
+        ]
+        let waste = InsightsEngine.waste(sessions: sessions)
+        XCTAssertEqual(waste.totalSessions, 8)
+        XCTAssertEqual(waste.totalSpend, 16.65, accuracy: 0.0001)
+        XCTAssertEqual(waste.tinyCount, 6)
+        XCTAssertEqual(waste.tinySpend, 6.65, accuracy: 0.0001)
+        XCTAssertEqual(waste.tinyPercent, 100 * 6.65 / 16.65, accuracy: 0.0001)
+        XCTAssertEqual(waste.coldCacheCount, 2)
+        XCTAssertEqual(waste.coldCacheSpend, 2.50)
+        XCTAssertEqual(try XCTUnwrap(waste.overallCacheHitPercent), 100 * 220 / 300, accuracy: 0.0001)
+        XCTAssertEqual(waste.byProvider.map(\.displayName), ["Antigravity", "Claude Code", "Codex", "Cursor"])
+        XCTAssertEqual(waste.byProvider.first, .init(id: "Antigravity", displayName: "Antigravity",
+                                                     providerKey: "antigravity", spend: 4, count: 2))
+        XCTAssertEqual(waste.topTinySessions.map(\.sessionId), ["one", "tiny", "two", "cold", "low"])
+        let empty = InsightsEngine.waste(sessions: [])
+        XCTAssertEqual(empty.tinyPercent, 0)
+        XCTAssertNil(empty.overallCacheHitPercent)
+        XCTAssertTrue(empty.byProvider.isEmpty)
+    }
+
+    private func quotaRow(_ provider: String, _ label: String, used: Double, resetsAt: Date? = nil) -> LimitRow {
+        .init(id: provider + "#" + label, metric: label, remaining: 100 - used, used: used,
+              resetsAt: resetsAt, runsOutIn: nil, pace: nil, rawLabel: label)
+    }
+
+    private func plan(_ provider: String, _ rows: [LimitRow]) -> LimitGroup {
+        .init(id: provider, provider: provider, group: nil, plan: nil, rows: rows)
+    }
+
+    private func session(_ client: String, _ id: String, messages: Int, cost: Double,
+                         input: Int = 0, cacheWrite: Int = 0, cacheRead: Int = 0) throws -> SessionRow {
+        let json = """
+        {"client":"\(client)","sessionId":"\(id)","messageCount":\(messages),"cost":\(cost),
+         "input":\(input),"cacheWrite":\(cacheWrite),"cacheRead":\(cacheRead)}
+        """
+        return try JSONDecoder().decode(SessionRow.self, from: Data(json.utf8))
+    }
+}
