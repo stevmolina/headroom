@@ -840,87 +840,14 @@ fileprivate struct ProvidersWeek: View {
 
 // MARK: - Agents page
 
+/// Today's agents by project: where the money went by tool, then one row
+/// per project with a bar split by tool.
 fileprivate struct ProvidersAgents: View {
     @Environment(UsageStore.self) private var store
     var onSelect: (SessionRow) -> Void
 
-    private struct ToolGroup: Identifiable {
-        var id: String
-        var name: String
-        var total: Double
-        var rows: [SessionRow]
-    }
-
     var body: some View {
-        let sessions = store.sessions
-        let live = store.liveSessions
-        let liveIDs = Set(live.map(\.id))
-        let groups: [ToolGroup] = Dictionary(grouping: sessions.filter { !liveIDs.contains($0.id) }, by: \.client)
-            .map { k, v in
-                ToolGroup(id: k, name: Fmt.client(k), total: v.reduce(0) { $0 + $1.cost },
-                          rows: v.sorted { $0.cost > $1.cost })
-            }
-            .sorted { $0.total > $1.total }
-
-        VStack(alignment: .leading, spacing: 16) {
-            if sessions.isEmpty {
-                Text("No agent sessions yet today")
-                    .font(.system(size: 11.5)).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            if !live.isEmpty {
-                VStack(alignment: .leading, spacing: 2) {
-                    SectionHeader(title: "Running now", trailing: "\(live.count)").padding(.bottom, 3)
-                    ForEach(live.prefix(5)) { s in row(s, live: true) }
-                    if live.count > 5 {
-                        Text("+\(live.count - 5) more").font(.system(size: 10.5)).foregroundStyle(.secondary)
-                    }
-                }
-            }
-            ForEach(groups) { g in
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 7) {
-                        ProviderMark(provider: g.id, size: 12)
-                        Text(g.name).font(.system(size: 12, weight: .semibold))
-                        Text("\(g.rows.count)").font(.system(size: 10.5)).monospacedDigit().foregroundStyle(.secondary)
-                        Spacer()
-                        Text(Fmt.money(g.total))
-                            .font(.system(size: 12, weight: .semibold)).monospacedDigit()
-                    }
-                    .padding(.bottom, 3)
-                    ForEach(g.rows.prefix(3)) { s in row(s, live: false) }
-                    if g.rows.count > 3 {
-                        Text("+\(g.rows.count - 3) more")
-                            .font(.system(size: 10.5)).foregroundStyle(.secondary)
-                            .padding(.top, 2)
-                    }
-                }
-            }
-        }
-    }
-
-    private func row(_ s: SessionRow, live: Bool) -> some View {
-        Button { onSelect(s) } label: {
-            HStack(spacing: 8) {
-                Group {
-                    if live { LiveDot() } else { Circle().fill(Color.primary.opacity(0.18)).frame(width: 5, height: 5) }
-                }
-                .frame(width: 12)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(Redact.project(s.projectName)).font(.system(size: 12)).lineLimit(1)
-                    Text("\(live ? Fmt.client(s.client) + " · " : "")\(Fmt.model(s.primaryModel)) · \(Fmt.duration(s.duration))")
-                        .font(.system(size: 10.5)).foregroundStyle(.secondary).lineLimit(1)
-                }
-                Spacer(minLength: 4)
-                Text(Fmt.money(s.cost))
-                    .font(.system(size: 11.5, weight: .medium)).monospacedDigit()
-                Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold)).foregroundStyle(.tertiary)
-            }
-            .padding(.vertical, 4)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .hoverRow()
+        AgentsByProject(sessions: store.sessions, live: store.liveSessions, onSelect: onSelect)
     }
 }
 
