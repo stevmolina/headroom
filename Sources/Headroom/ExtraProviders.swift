@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 
 /// A provider that is set up but gave no reading, and what to do about it.
@@ -188,5 +189,128 @@ enum OpenCode {
         case .success(let output):
             return decode(output.out)
         }
+    }
+}
+
+/// Extra Claude accounts living in their own config dirs (`~/.claude_*`,
+/// used through `CLAUDE_CONFIG_DIR`). tokscale only reads the default
+/// `~/.claude`, so these never reach it. Each dir pairs with a keychain
+/// item whose name carries the first 8 hex of the SHA-256 of the dir path;
+/// its OAuth token reads the same usage API tokscale reads.
+enum ClaudeExtraAccounts {
+    /// Config dirs beyond the default one, with an account signed in.
+    static func configDirs(home: String = FileManager.default.homeDirectoryForCurrentUser.path) -> [URL] {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(atPath: home) else { return [] }
+        return entries.sorted()
+            .filter { $0.hasPrefix(".claude_") }
+            .map { URL(fileURLWithPath: home + "/" + $0, isDirectory: true) }
+            .filter { dir in
+                var isDir: ObjCBool = false
+                return fm.fileExists(atPath: dir.path, isDirectory: &isDir) && isDir.boolValue
+                    && fm.fileExists(atPath: dir.appendingPathComponent(".claude.json").path)
+            }
+    }
+
+    /// `Claude Code-credentials-<hash>` service name for one config dir.
+    static func keychainService(forDir path: String) -> String {
+        let digest = SHA256.hash(data: Data(path.utf8))
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return "Claude Code-credentials-\(hex.prefix(8))"
+    }
+
+    /// The signed-in email in a config dir's `.claude.json`, default included.
+    static func email(inDir dir: URL) -> String? {
+        struct Config: Decodable {
+            struct OAuth: Decodable { var emailAddress: String? }
+            var oauthAccount: OAuth?
+        }
+        guard let data = try? Data(contentsOf: dir.appendingPathComponent(".claude.json")),
+              let config = try? JSONDecoder().decode(Config.self, from: data) else { return nil }
+        return config.oauthAccount?.emailAddress
+    }
+
+    /// The default account's email, to name the card tokscale already gives.
+    static func defaultEmail(home: String = FileManager.default.homeDirectoryForCurrentUser.path) -> String? {
+        struct Config: Decodable {
+            struct OAuth: Decodable { var emailAddress: String? }
+            var oauthAccount: OAuth?
+        }
+        let url = URL(fileURLWithPath: home + "/.claude.json")
+        guard let data = try? Data(contentsOf: url),
+              let config = try? JSONDecoder().decode(Config.self, from: data) else { return nil }
+        return config.oauthAccount?.emailAddress
+    }
+
+    private struct Credentials: Decodable {
+        struct OAuth: Decodable { var accessToken: String; var subscriptionType: String? }
+        var claudeAiOauth: OAuth
+    }
+
+    private struct UsageReport: Decodable {
+        struct Scope: Decodable {
+            struct Model: Decodable { var display_name: String? }
+            var model: Model?
+        }
+        struct Limit: Decodable {
+            var kind: String
+            var percent: Double
+            var percent_precise: Double?
+            var resets_at: String?
+            var scope: Scope?
+        }
+        var limits: [Limit]?
+    }
+
+    /// Usage JSON → one Claude card. Pure, so it is testable.
+    static func decode(_ data: Data, email: String?, plan: String?) -> ProviderUsage? {
+        guard let report = try? JSONDecoder().decode(UsageReport.self, from: data),
+              let limits = report.limits, !limits.isEmpty else { return nil }
+        let metrics = limits.compactMap { limit -> ProviderUsage.Metric? in
+            let label: String
+            switch limit.kind {
+            case "session": label = "Session"
+            case "weekly_all": label = "Weekly"
+            case "weekly_scoped": label = limit.scope?.model?.display_name ?? "Weekly"
+            default: return nil
+            }
+            let used = min(100, max(0, limit.percent_precise ?? limit.percent))
+            return ProviderUsage.Metric(label: label, usedPercent: used,
+                                        remainingPercent: 100 - used, remainingLabel: nil,
+                                        resetsAt: limit.resets_at.flatMap(parseISODate))
+        }
+        guard !metrics.isEmpty else { return nil }
+        return ProviderUsage(provider: "Claude", plan: plan, account: nil, email: email,
+                             metrics: metrics, resetCredits: nil)
+    }
+
+    /// One extra account's card, or nil when its token or the API fails.
+    static func read(dir: URL) async -> ProviderUsage? {
+        let security = URL(fileURLWithPath: "/usr/bin/security")
+        let result = await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                continuation.resume(returning: Tokscale.runBlocking(
+                    security, ["find-generic-password", "-s", keychainService(forDir: dir.path), "-w"], timeout: 15))
+            }
+        }
+        guard case .success(let output) = result,
+              let creds = try? JSONDecoder().decode(Credentials.self, from: output.out) else { return nil }
+        var request = URLRequest(url: URL(string: "https://api.anthropic.com/api/oauth/usage")!)
+        request.setValue("Bearer \(creds.claudeAiOauth.accessToken)", forHTTPHeaderField: "Authorization")
+        request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
+        request.timeoutInterval = 20
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        let plan = creds.claudeAiOauth.subscriptionType.map { $0.prefix(1).uppercased() + $0.dropFirst() }
+        return decode(data, email: email(inDir: dir), plan: plan)
+    }
+
+    /// Every extra account's card.
+    static func readAll() async -> [ProviderUsage] {
+        var cards: [ProviderUsage] = []
+        for dir in configDirs() {
+            if let card = await read(dir: dir) { cards.append(card) }
+        }
+        return cards
     }
 }

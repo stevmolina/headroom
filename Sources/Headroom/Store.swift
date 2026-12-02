@@ -116,6 +116,10 @@ final class UsageStore {
     /// The last OpenCode Go reading; asked at most every three minutes.
     private var opencodeResult: Result<ProviderUsage, ProviderProblem>?
     private var opencodeFetchedAt: Date?
+    /// Extra Claude accounts (`~/.claude_*` config dirs); asked at most
+    /// every three minutes, like the other direct readers.
+    private var claudeExtraCards: [ProviderUsage] = []
+    private var claudeExtraFetchedAt: Date?
     /// Each provider's last cards and when they came, to ride out one failed poll.
     private var lastGood: [String: (cards: [ProviderUsage], at: Date)] = [:]
 
@@ -203,6 +207,9 @@ final class UsageStore {
                 let askOpenCode = (opencodeFetchedAt.map { Date().timeIntervalSince($0) } ?? .infinity) > 170
                 let opencodeTask: Task<Result<ProviderUsage, ProviderProblem>?, Never>? =
                     askOpenCode ? Task.detached { await OpenCode.read() } : nil
+                let askClaudeExtra = (claudeExtraFetchedAt.map { Date().timeIntervalSince($0) } ?? .infinity) > 170
+                let claudeExtraTask: Task<[ProviderUsage], Never>? =
+                    askClaudeExtra ? Task.detached { await ClaudeExtraAccounts.readAll() } : nil
                 let reading = try await tokscale.usage()
                 if let museTask {
                     museResult = await museTask.value
@@ -212,7 +219,24 @@ final class UsageStore {
                     opencodeResult = await opencodeTask.value
                     opencodeFetchedAt = Date()
                 }
+                if let claudeExtraTask {
+                    let cards = await claudeExtraTask.value
+                    if !cards.isEmpty { claudeExtraCards = cards }
+                    claudeExtraFetchedAt = Date()
+                }
                 var fresh = reading.cards
+                // tokscale's Claude card carries no email: name it from the
+                // default config, then add any extra Claude accounts it
+                // cannot see, unless it already reports that email.
+                if let email = ClaudeExtraAccounts.defaultEmail() {
+                    for i in fresh.indices where fresh[i].provider == "Claude" && fresh[i].email == nil {
+                        fresh[i].email = email
+                    }
+                }
+                for card in claudeExtraCards
+                where !fresh.contains(where: { $0.provider == "Claude" && $0.email != nil && $0.email == card.email }) {
+                    fresh.append(card)
+                }
                 var found = reading.problems
                 for extra in [museResult, opencodeResult] {
                     switch extra {

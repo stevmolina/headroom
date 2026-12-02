@@ -266,6 +266,26 @@ final class HeadroomTests: XCTestCase {
         XCTAssertTrue(SpendTools.filtered(day, tool: "Nothing here").isEmpty)
     }
 
+    func testClaudeExtraAccountDecoding() {
+        // The keychain service pairs a config dir with its credentials:
+        // first 8 hex of the SHA-256 of the dir's absolute path.
+        XCTAssertEqual(ClaudeExtraAccounts.keychainService(forDir: "/Users/usuario/.claude_personal"),
+                       "Claude Code-credentials-6a4d98d1")
+        let json = """
+        {"limits":[
+          {"kind":"session","percent":60,"percent_precise":59.7,"resets_at":"2026-12-03T01:20:00Z","scope":null},
+          {"kind":"weekly_all","percent":48,"percent_precise":47.2,"resets_at":"2026-12-04T19:00:00Z","scope":null},
+          {"kind":"weekly_scoped","percent":10,"percent_precise":10,"resets_at":null,"scope":{"model":{"display_name":"Fable"}}}]}
+        """
+        let card = ClaudeExtraAccounts.decode(Data(json.utf8), email: "me@personal.example", plan: "Pro")
+        XCTAssertEqual(card?.provider, "Claude")
+        XCTAssertEqual(card?.email, "me@personal.example")
+        XCTAssertEqual(card?.metrics.map(\.label), ["Session", "Weekly", "Fable"])
+        XCTAssertEqual(card?.metrics[0].remainingPercent ?? 0, 40.3, accuracy: 0.001)
+        XCTAssertEqual(card?.metrics[1].remainingPercent ?? 0, 52.8, accuracy: 0.001)
+        XCTAssertNil(ClaudeExtraAccounts.decode(Data("{}".utf8), email: nil, plan: nil))
+    }
+
     func testTwoClaudeAccountsShareOneTileWithTabs() throws {
         let json = """
         [{"provider":"Claude","plan":"Team 5x","email":"steven@work.example",
