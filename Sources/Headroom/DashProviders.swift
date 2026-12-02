@@ -219,6 +219,7 @@ fileprivate struct ProvidersPageView: View {
                                 }
                                 if row.count == 1 { Color.clear.frame(maxWidth: .infinity, maxHeight: 0) }
                             }
+                            .fixedSize(horizontal: false, vertical: true)
                         }
                     }
                     .zIndex(row.contains { holdsHover($0.index) } ? 1 : 0)
@@ -320,6 +321,7 @@ fileprivate struct ProvidersTile: View {
                 VStack(spacing: 4) {
                     ForEach(Array(group.rows.enumerated()), id: \.element.id) { i, row in limitLine(row, i) }
                 }
+                .frame(maxHeight: .infinity, alignment: .top)
                 .zIndex((hover.forced ?? hover.key)?.hasPrefix("limit:\(index):") == true ? 1 : 0)
             }
             Rectangle().fill(Theme.hairline).frame(height: 1)
@@ -327,7 +329,7 @@ fileprivate struct ProvidersTile: View {
             if expanded { detail.transition(.opacity) }
         }
         .padding(11)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(Color.primary.opacity(lit ? 0.07 : 0.045))
@@ -375,6 +377,9 @@ fileprivate struct ProvidersTile: View {
                 .opacity(lit ? 1 : 0)
                 .padding(.top, 4)
         }
+        // Fixed height matching the ring so limit rows start at the same y across a row,
+        // even when one header wraps or carries the free-reset pill.
+        .frame(height: expanded ? 64 : 52, alignment: .top)
     }
 
     private func limitLine(_ row: LimitRow, _ i: Int) -> some View {
