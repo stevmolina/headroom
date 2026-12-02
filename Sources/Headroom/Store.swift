@@ -387,9 +387,18 @@ final class UsageStore {
 
     /// The last seven days, oldest first, with zero-cost days filled in.
     var weekSeries: [(date: Date, cost: Double)] {
+        dailySeries(days: 7, source: week)
+    }
+
+    /// Up to the last 30 days (falling back to 7 while month history loads), oldest first.
+    var dailySeries: [(date: Date, cost: Double)] {
+        month.isEmpty ? weekSeries : dailySeries(days: 30, source: month)
+    }
+
+    private func dailySeries(days count: Int, source: [GraphDay]) -> [(date: Date, cost: Double)] {
         let cal = Calendar.current
-        let byDate = Dictionary(week.map { ($0.date, $0.totals.cost) }, uniquingKeysWith: +)
-        return (0..<7).reversed().compactMap { offset in
+        let byDate = Dictionary(source.map { ($0.date, $0.totals.cost) }, uniquingKeysWith: +)
+        return (0..<count).reversed().compactMap { offset in
             guard let day = cal.date(byAdding: .day, value: -offset, to: cal.startOfDay(for: now)) else { return nil }
             return (day, byDate[Self.dayFormatter.string(from: day)] ?? 0)
         }
