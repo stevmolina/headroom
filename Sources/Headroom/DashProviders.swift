@@ -61,6 +61,10 @@ struct DashProviders: View {
         .flatMap(SpendRange.init(command:)) ?? .today
     /// Day picked in the Spend "Last 7 days" chart; nil shows today.
     @State private var spendDay: Date?
+    /// Tool picked in Spend's "By tool" list (display name); nil shows all.
+    @State private var spendTool: String?
+    /// Tool filter carried to the Agents page by the jump; cleared there.
+    @State private var agentsTool: String?
 
     private static let shortDayFormat: DateFormatter = {
         let f = DateFormatter()
@@ -103,8 +107,9 @@ struct DashProviders: View {
             Group {
                 switch page {
                 case .providers: ProvidersPageView(appeared: appeared, onSelect: onSelect, open: $open)
-                case .spend: ProvidersSpend(appeared: appeared, range: $spendRange, selectedDay: $spendDay)
-                case .agents: ProvidersAgents(onSelect: onSelect)
+                case .spend: ProvidersSpend(appeared: appeared, range: $spendRange, selectedDay: $spendDay,
+                                            tool: $spendTool, onAgentsJump: jumpToAgents)
+                case .agents: ProvidersAgents(onSelect: onSelect, toolFilter: agentsTool, onClearTool: clearAgentsTool)
                 case .insights:
                     ProvidersInsights(appeared: appeared, mode: $insightsMode, selectedPlanID: $selectedPlanID,
                                       onOpenWaste: onOpenWaste)
@@ -121,13 +126,45 @@ struct DashProviders: View {
         .onReceive(NotificationCenter.default.publisher(for: .headroomPanelClosed)) { _ in
             ProvidersHover.shared.key = nil
             spendDay = nil
+            spendTool = nil
+            agentsTool = nil
         }
         .onChange(of: spendRange) { _, newValue in
             if newValue != .today { spendDay = nil }
         }
+        // Picking another day refilters Spend from scratch.
+        .onChange(of: spendDay) { _, _ in
+            if spendTool != nil { withAnimation(.smooth(duration: 0.25)) { spendTool = nil } }
+        }
     }
 
-    /// Automation: "tile:1", "tile:none", "hover:week:3", "hover:none", "spend:30d", "day:4".
+    /// The chevron on a filtered tool row: Agents, filtered to that tool.
+    private func jumpToAgents(_ tool: String) {
+        withAnimation(.smooth(duration: 0.25)) {
+            agentsTool = tool
+            page = .agents
+        }
+    }
+
+    /// The x on the Agents header: all tools again; Spend keeps its filter.
+    private func clearAgentsTool() {
+        withAnimation(.smooth(duration: 0.25)) { agentsTool = nil }
+    }
+
+    /// The Spend page's day on show, as clients: the picked one, else today.
+    private var spendDayClients: [GraphDay.ClientModel] {
+        if let spendDay { return store.graphDay(on: spendDay)?.clients ?? [] }
+        return store.today?.clients ?? []
+    }
+
+    /// The agents jump is offered only for today, like the row's chevron.
+    private var spendShowsToday: Bool {
+        spendDay.map { Calendar.current.isDateInToday($0) } ?? true
+    }
+
+    /// Automation: "tile:1", "tile:none", "hover:week:3", "hover:none", "spend:30d", "day:4",
+    /// "tool:0" (filter Spend to By tool row 0; "tool:none" clears), "toolagents:0"
+    /// (pick By tool row 0 and jump to Agents filtered to it, while today shows).
     private func command(_ c: String) {
         if c.hasPrefix("tile:") {
             let arg = String(c.dropFirst(5))
@@ -158,6 +195,23 @@ struct DashProviders: View {
                         spendDay = Calendar.current.isDateInToday(d) ? nil : d
                     }
                 }
+            }
+        } else if c.hasPrefix("toolagents:") {
+            let rows = SpendTools.rows(spendDayClients)
+            let arg = String(c.dropFirst(11))
+            guard let i = Int(arg), rows.indices.contains(i), spendShowsToday else { return }
+            withAnimation(.smooth(duration: 0.25)) {
+                spendTool = rows[i].id
+                agentsTool = rows[i].id
+                page = .agents
+            }
+        } else if c.hasPrefix("tool:") {
+            let rows = SpendTools.rows(spendDayClients)
+            let arg = String(c.dropFirst(5))
+            withAnimation(.smooth(duration: 0.25)) {
+                page = .spend
+                spendRange = .today
+                spendTool = Int(arg).flatMap { rows.indices.contains($0) ? rows[$0].id : nil }
             }
         }
     }
@@ -216,35 +270,58 @@ fileprivate struct ProvidersBar: View {
 
 // MARK: - Providers page
 
-/// One tile on the Providers grid. Antigravity folds its non-Gemini model pools
-/// (such as "Claude and GPT models") into the Gemini tile so they appear inside
-/// its expanded view instead of taking an extra card on the grid.
+/// One tile on the Providers grid: one per provider, however many accounts
+/// it has. `primary` is the collapsed summary (least left per limit, across
+/// accounts); `accounts` are the cards themselves, one tab each when the
+/// tile opens. Antigravity's quota groups ride the same tabs.
 struct ProviderTileItem: Identifiable, Equatable {
     var primary: LimitGroup
-    var extras: [LimitGroup]
+    var accounts: [LimitGroup]
 
     var id: String { primary.id }
+    var isMultiAccount: Bool { accounts.count > 1 }
+    /// "accounts" for signed-in accounts, "groups" for quota groups.
+    var accountsNoun: String { accounts.allSatisfy(\.isQuotaGroup) ? "groups" : "accounts" }
 
     static func build(from groups: [LimitGroup]) -> [ProviderTileItem] {
-        let isAntigravity: (LimitGroup) -> Bool = { $0.provider.lowercased().contains("antigravity") }
-        let isGemini: (LimitGroup) -> Bool = { ($0.group ?? "").lowercased().contains("gemini") }
-
-        let antigravity = groups.filter(isAntigravity)
-        guard let gemini = antigravity.first(where: isGemini) else {
-            return groups.map { ProviderTileItem(primary: $0, extras: []) }
-        }
-        let others = antigravity.filter { $0.id != gemini.id }
-        var result: [ProviderTileItem] = []
+        var order: [String] = []
+        var by: [String: [LimitGroup]] = [:]
         for g in groups {
-            if isAntigravity(g) {
-                if g.id == gemini.id {
-                    result.append(ProviderTileItem(primary: g, extras: others))
-                }
-            } else {
-                result.append(ProviderTileItem(primary: g, extras: []))
-            }
+            let key = g.provider.lowercased()
+            if by[key] == nil { order.append(key) }
+            by[key, default: []].append(g)
         }
-        return result
+        return order.map { key in
+            let accounts = by[key]!
+            let first = accounts[0]
+            let plans = Set(accounts.compactMap(\.plan))
+            let primary = LimitGroup(
+                id: key, provider: first.provider,
+                group: accounts.count == 1 ? first.group : nil,
+                plan: plans.count == 1 ? plans.first : nil,
+                email: accounts.count == 1 ? first.email : nil,
+                rows: LimitGroup.summaryRows(accounts),
+                freeResets: accounts.reduce(0) { $0 + $1.freeResets })
+            return ProviderTileItem(primary: primary, accounts: accounts)
+        }
+    }
+
+    /// Short tab title: the account's organisation for an email, else its label.
+    static func tabTitle(for account: LimitGroup) -> String {
+        guard let label = account.accountLabel else { return account.plan ?? account.provider }
+        guard let at = label.firstIndex(of: "@") else { return label }
+        let local = String(label[..<at])
+        let domain = label[label.index(after: at)...].split(separator: ".").first.map(String.init) ?? ""
+        let generic = ["gmail", "outlook", "hotmail", "icloud", "yahoo", "protonmail", "proton"]
+        if domain.isEmpty || generic.contains(domain.lowercased()) { return local }
+        return domain.prefix(1).uppercased() + domain.dropFirst()
+    }
+
+    /// "steven@personal.example" → "steven (personal)", for one-line warnings.
+    static func shortAccount(_ label: String) -> String {
+        guard let at = label.firstIndex(of: "@") else { return label }
+        let domain = label[label.index(after: at)...].split(separator: ".").first.map(String.init) ?? ""
+        return domain.isEmpty ? String(label[..<at]) : "\(label[..<at]) (\(domain))"
     }
 }
 
@@ -308,7 +385,7 @@ fileprivate struct ProvidersPageView: View {
 
     private func tile(_ entry: (index: Int, item: ProviderTileItem), side: HorizontalAlignment) -> some View {
         let g = entry.item.primary
-        return ProvidersTile(index: entry.index, group: g, extras: entry.item.extras, sessions: sessions(for: g),
+        return ProvidersTile(index: entry.index, group: g, accounts: entry.item.accounts, sessions: sessions(for: entry.item),
                              now: store.now, appeared: appeared, expanded: open == g.id, side: side, onSelect: onSelect) {
             open = open == g.id ? nil : g.id
         }
@@ -332,14 +409,14 @@ fileprivate struct ProvidersPageView: View {
         return rows
     }
 
-    /// Today's sessions for a tile. Antigravity counts on the Gemini group only.
-    private func sessions(for g: LimitGroup) -> [SessionRow] {
-        let p = g.provider.lowercased()
-        let isGemini = (g.group ?? "").lowercased().contains("gemini")
+    /// Today's sessions for a tile. Sessions carry no account, so they stay
+    /// at provider level; Antigravity's are its Gemini/antigravity clients.
+    private func sessions(for item: ProviderTileItem) -> [SessionRow] {
+        let p = item.primary.provider.lowercased()
         return store.sessions.filter { s in
             let c = s.client.lowercased()
             if p.contains("antigravity") {
-                return isGemini && (c.contains("gemini") || c.contains("antigravity"))
+                return c.contains("gemini") || c.contains("antigravity")
             }
             if p.contains("claude") { return c.contains("claude") }
             if p.contains("codex") { return c.contains("codex") }
@@ -356,14 +433,16 @@ fileprivate struct ProvidersPageView: View {
             .filter { $0.1.warning != nil && $0.1.remaining >= 0.5 }
             .min { ($0.1.warning ?? 0) < ($1.1.warning ?? 0) }
         guard let (g, r) = soon, let out = r.warning else { return nil }
-        return "\(g.provider) \(r.metric.lowercased()) runs out in \(Fmt.about(out)) at this pace."
+        let multi = groups.filter { $0.provider == g.provider }.count > 1
+        let who = multi ? (g.accountLabel.map(ProviderTileItem.shortAccount) ?? g.provider) : g.provider
+        return "\(who) \(r.metric.lowercased()) runs out in \(Fmt.about(out)) at this pace."
     }
 }
 
 fileprivate struct ProvidersTile: View {
     var index: Int
     var group: LimitGroup
-    var extras: [LimitGroup] = []
+    var accounts: [LimitGroup] = []
     var sessions: [SessionRow]
     var now: Date
     var appeared: Bool
@@ -372,7 +451,16 @@ fileprivate struct ProvidersTile: View {
     var onSelect: (SessionRow) -> Void
     var toggle: () -> Void
     @State private var hovering = false
+    /// Account tab on show inside the open tile; automation can preset it
+    /// with `HEADROOM_ACCOUNT_TAB=1` or the "account:1" command.
+    @State private var accountTab: Int = Int(ProcessInfo.processInfo.environment["HEADROOM_ACCOUNT_TAB"] ?? "") ?? 0
     private let hover = ProvidersHover.shared
+
+    private var isMultiAccount: Bool { accounts.count > 1 }
+    private var accountsNoun: String { accounts.allSatisfy(\.isQuotaGroup) ? "groups" : "accounts" }
+    private var selectedAccount: LimitGroup? {
+        accounts.indices.contains(accountTab) ? accounts[accountTab] : accounts.first
+    }
 
     private var spend: Double { sessions.reduce(0) { $0 + $1.cost } }
     private var tileKey: String { "tile:\(index)" }
@@ -383,8 +471,15 @@ fileprivate struct ProvidersTile: View {
         VStack(alignment: .leading, spacing: 10) {
             header
             if !expanded {
-                VStack(spacing: 4) {
+                VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(group.rows.enumerated()), id: \.element.id) { i, row in limitLine(row, i) }
+                    if isMultiAccount {
+                        Text("Lowest of \(accounts.count) \(accountsNoun) · tap for each one")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .padding(.top, 1)
+                    }
                 }
                 .frame(maxHeight: .infinity, alignment: .top)
                 .zIndex((hover.forced ?? hover.key)?.hasPrefix("limit:\(index):") == true ? 1 : 0)
@@ -405,6 +500,12 @@ fileprivate struct ProvidersTile: View {
         )
         .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         .onTapGesture { toggle() }
+        .onReceive(NotificationCenter.default.publisher(for: .headroomCommand)) { note in
+            let c = note.object as? String ?? ""
+            if c.hasPrefix("account:"), let i = Int(c.dropFirst(8)), accounts.indices.contains(i) {
+                withAnimation(.smooth(duration: 0.25)) { accountTab = i }
+            }
+        }
         .onHover { h in withAnimation(.easeOut(duration: 0.12)) { hovering = h } }
         .opacity(appeared ? 1 : 0)
         .offset(y: appeared ? 0 : 6)
@@ -418,11 +519,21 @@ fileprivate struct ProvidersTile: View {
                 Text(group.provider)
                     .font(.system(size: expanded ? 14 : 12.5, weight: .semibold))
                     .lineLimit(1)
-                Text([group.group, group.plan].compactMap { $0 }.joined(separator: " · "))
+                Text(headerSubtitle)
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
-                if group.freeResets > 0 {
+                if isMultiAccount {
+                    Text("\(accounts.count) \(accountsNoun)")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(tint)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 6).padding(.vertical, 1.5)
+                        .background(Capsule().fill(tint.opacity(0.12)))
+                        .padding(.top, 2)
+                }
+                if !isMultiAccount, group.freeResets > 0 {
                     Text("\(group.freeResets) free reset\(group.freeResets == 1 ? "" : "s")")
                         .font(.system(size: 9.5, weight: .medium))
                         .foregroundStyle(.secondary)
@@ -445,6 +556,13 @@ fileprivate struct ProvidersTile: View {
         // Fixed height matching the ring so limit rows start at the same y across a row,
         // even when one header wraps or carries the free-reset pill.
         .frame(height: expanded ? 64 : 52, alignment: .top)
+    }
+
+    /// Collapsed subtitle: with several accounts the first plan shows here;
+    /// every plan lives in the open tile, one tab per account.
+    private var headerSubtitle: String {
+        if isMultiAccount { return group.plan ?? accounts.first?.plan ?? "" }
+        return [group.group, group.plan].compactMap { $0 }.joined(separator: " · ")
     }
 
     private func limitLine(_ row: LimitRow, _ i: Int) -> some View {
@@ -502,14 +620,86 @@ fileprivate struct ProvidersTile: View {
 
     // MARK: Open tile
 
+    /// One tab per account: tap one to see only that account's limits.
+    private var accountTabs: some View {
+        HStack(spacing: 3) {
+            ForEach(Array(accounts.enumerated()), id: \.offset) { i, account in
+                let on = i == (accounts.indices.contains(accountTab) ? accountTab : 0)
+                Button {
+                    withAnimation(.smooth(duration: 0.25)) { accountTab = i }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(ProviderTileItem.tabTitle(for: account)).lineLimit(1)
+                        Text(Fmt.percent(account.lowest))
+                            .monospacedDigit()
+                            .foregroundStyle(on ? Theme.text(for: Level(remaining: account.lowest)) : .secondary)
+                    }
+                    .font(.system(size: 11, weight: on ? .semibold : .medium))
+                    .foregroundStyle(on ? .primary : .secondary)
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .frame(maxWidth: .infinity)
+                    .background {
+                        if on {
+                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                .fill(Color(nsColor: .controlBackgroundColor))
+                                .shadow(color: .black.opacity(0.08), radius: 2, y: 1)
+                        }
+                    }
+                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(account.accountLabel ?? account.provider)
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.06)))
+        .animation(.smooth(duration: 0.25), value: accountTab)
+    }
+
+    /// The picked account's heading: full name, plan, free resets, tightest limit.
+    private func accountHeader(_ account: LimitGroup) -> some View {
+        HStack(spacing: 7) {
+            Circle().fill(tint.opacity(0.9)).frame(width: 7, height: 7)
+            Text(account.accountLabel ?? group.provider)
+                .font(.system(size: 12, weight: .semibold))
+                .lineLimit(1)
+            if let plan = account.plan {
+                Text(plan)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6).padding(.vertical, 1.5)
+                    .background(Capsule().fill(Color.primary.opacity(0.06)))
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            if account.freeResets > 0 {
+                Text("\(account.freeResets) free reset\(account.freeResets == 1 ? "" : "s")")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Text("\(Fmt.percent(account.lowest)) left")
+                .font(.system(size: 10.5, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(Theme.text(for: Level(remaining: account.lowest)))
+        }
+    }
+
     private var detail: some View {
         VStack(alignment: .leading, spacing: 14) {
-            quotaRows(for: group)
-            ForEach(extras) { extra in
-                VStack(alignment: .leading, spacing: 8) {
-                    SectionHeader(title: extra.group ?? extra.provider, trailing: extra.plan)
-                    quotaRows(for: extra)
+            if isMultiAccount {
+                accountTabs
+                if let account = selectedAccount {
+                    VStack(alignment: .leading, spacing: 11) {
+                        accountHeader(account)
+                        quotaRows(for: account)
+                    }
+                    .id(account.id)
+                    .transition(.opacity)
                 }
+            } else {
+                quotaRows(for: group)
             }
             if !models.isEmpty {
                 VStack(alignment: .leading, spacing: 5) {
@@ -637,11 +827,45 @@ fileprivate struct ProvidersSlice: Identifiable {
     var color: Color
 }
 
+/// Pure By-tool helpers, so the Spend list, its filter and the automation
+/// index all see the same rows.
+enum SpendTools {
+    struct Row: Equatable {
+        /// Display name, as Fmt.client renders the raw client.
+        var id: String
+        var cost: Double
+        var messages: Int
+    }
+
+    /// Cost and messages per tool for one day's clients, costliest first.
+    static func rows(_ clients: [GraphDay.ClientModel]) -> [Row] {
+        var by: [String: (Double, Int)] = [:]
+        for c in clients {
+            let key = Fmt.client(c.client)
+            by[key, default: (0, 0)].0 += c.cost
+            by[key, default: (0, 0)].1 += c.messages
+        }
+        return by.map { Row(id: $0.key, cost: $0.value.0, messages: $0.value.1) }
+            .filter { $0.cost > 0 }
+            .sorted { $0.cost != $1.cost ? $0.cost > $1.cost : $0.id < $1.id }
+    }
+
+    /// The clients behind one tool, by display name; nil keeps them all.
+    static func filtered(_ clients: [GraphDay.ClientModel], tool: String?) -> [GraphDay.ClientModel] {
+        guard let tool else { return clients }
+        return clients.filter { Fmt.client($0.client) == tool }
+    }
+}
+
 fileprivate struct ProvidersSpend: View {
     @Environment(UsageStore.self) private var store
     var appeared: Bool
     @Binding var range: SpendRange
     @Binding var selectedDay: Date?
+    /// Tool picked in the By tool list (display name); nil shows all tools.
+    @Binding var tool: String?
+    /// The chevron on the picked row: switch to Agents filtered to that tool.
+    var onAgentsJump: (String) -> Void
     @Namespace private var rangeNS
     private let hover = ProvidersHover.shared
 
@@ -662,7 +886,7 @@ fileprivate struct ProvidersSpend: View {
     }()
 
     private var slices: [ProvidersSlice] {
-        guard let clients = day?.clients else { return [] }
+        let clients = SpendTools.filtered(day?.clients ?? [], tool: tool)
         var byModel: [String: Double] = [:]
         for c in clients { byModel[c.modelId, default: 0] += c.cost }
         let sorted = byModel.filter { $0.value > 0 }.sorted { $0.value > $1.value }
@@ -683,17 +907,9 @@ fileprivate struct ProvidersSpend: View {
         return out
     }
 
-    private var tools: [(id: String, cost: Double, messages: Int)] {
-        guard let clients = day?.clients else { return [] }
-        var by: [String: (Double, Int)] = [:]
-        for c in clients {
-            let key = Fmt.client(c.client)
-            by[key, default: (0, 0)].0 += c.cost
-            by[key, default: (0, 0)].1 += c.messages
-        }
-        return by.map { (id: $0.key, cost: $0.value.0, messages: $0.value.1) }
-            .filter { $0.cost > 0 }
-            .sorted { $0.cost > $1.cost }
+    /// The By tool list always shows every tool; picking one filters above.
+    private var tools: [SpendTools.Row] {
+        SpendTools.rows(day?.clients ?? [])
     }
 
     private var hoveredSlice: Int? {
@@ -754,6 +970,10 @@ fileprivate struct ProvidersSpend: View {
         let focus = hoveredSlice.flatMap { slices.indices.contains($0) ? slices[$0] : nil }
         let tools = tools
         let toolMax = max(tools.first?.cost ?? 1, 0.01)
+        let picked = tool.flatMap { t in tools.first { $0.id == t } }
+        let centreCost = focus?.cost ?? (tool == nil ? day?.totals.cost ?? total : picked?.cost ?? total)
+        let centreSub = focus?.name
+            ?? (tool != nil ? "\(Fmt.count(picked?.messages ?? 0)) msgs" : Fmt.tokens(day?.totals.tokens ?? 0))
 
         return VStack(alignment: .leading, spacing: 16) {
             if isPickedPastDay, let selectedDay {
@@ -780,11 +1000,11 @@ fileprivate struct ProvidersSpend: View {
                 ZStack {
                     ProvidersDonut(slices: slices, total: total, appeared: appeared, focus: hoveredSlice)
                     VStack(spacing: 1) {
-                        Text(Fmt.money(focus?.cost ?? day?.totals.cost ?? total))
+                        Text(Fmt.money(centreCost))
                             .font(.system(size: 24, weight: .semibold, design: .rounded))
                             .monospacedDigit()
                             .contentTransition(.numericText())
-                        Text(focus.map { $0.name } ?? Fmt.tokens(day?.totals.tokens ?? 0))
+                        Text(centreSub)
                             .font(.system(size: 10.5))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
@@ -825,31 +1045,9 @@ fileprivate struct ProvidersSpend: View {
 
             if !tools.isEmpty {
                 VStack(alignment: .leading, spacing: 7) {
-                    SectionHeader(title: "By tool", trailing: nil)
+                    toolHeader
                     ForEach(Array(tools.enumerated()), id: \.element.id) { i, t in
-                        let key = "tool:\(i)"
-                        let on = hover.isOn(key)
-                        HStack(spacing: 8) {
-                            ProviderMark(provider: t.id, size: 13)
-                                .frame(width: 16)
-                            Text(t.id).font(.system(size: 11.5)).lineLimit(1).frame(width: 92, alignment: .leading)
-                            GeometryReader { geo in
-                                Capsule().fill(ProviderPalette.color(for: t.id).opacity(0.16))
-                                    .overlay(alignment: .leading) {
-                                        Capsule().fill(ProviderPalette.color(for: t.id).opacity(on ? 1 : 0.85))
-                                            .frame(width: geo.size.width * (appeared ? t.cost / toolMax : 0))
-                                            .animation(.smooth(duration: 0.7).delay(0.04 * Double(i)), value: appeared)
-                                    }
-                            }
-                            .frame(height: 5)
-                            Text(on ? "\(Fmt.count(t.messages)) msgs" : Fmt.money(t.cost))
-                                .font(.system(size: 11.5, weight: .medium)).monospacedDigit()
-                                .foregroundStyle(on ? .secondary : .primary)
-                                .frame(minWidth: 52, alignment: .trailing)
-                        }
-                        .padding(.vertical, 2)
-                        .contentShape(Rectangle())
-                        .onHover { h in h ? hover.enter(key, delay: 0) : hover.leave(key) }
+                        toolRow(t, index: i, max: toolMax)
                     }
                 }
             }
@@ -857,7 +1055,91 @@ fileprivate struct ProvidersSpend: View {
             ProvidersWeek(series: store.dailySeries, appeared: appeared, selectedDay: $selectedDay)
         }
         .animation(.smooth(duration: 0.25), value: selectedDay)
+        .animation(.smooth(duration: 0.25), value: tool)
         .onAppear { store.ensureMonthLoaded() }
+    }
+
+    /// Section header, plus the clear chip once a tool is picked.
+    private var toolHeader: some View {
+        HStack(spacing: 6) {
+            Text("BY TOOL")
+                .font(.system(size: 10, weight: .semibold))
+                .tracking(0.7)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            if let tool {
+                Button {
+                    withAnimation(.smooth(duration: 0.25)) { self.tool = nil }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(tool).lineLimit(1)
+                        Image(systemName: "xmark").font(.system(size: 8, weight: .semibold))
+                    }
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Capsule().fill(Color.primary.opacity(0.08)))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear tool filter")
+            }
+        }
+    }
+
+    /// One By tool row: a click toggles the filter; the picked row also
+    /// offers the jump to Agents, but only while the shown day is today.
+    private func toolRow(_ t: SpendTools.Row, index i: Int, max toolMax: Double) -> some View {
+        let key = "tool:\(i)"
+        let on = hover.isOn(key)
+        let selected = tool == t.id
+        let dim = tool != nil && !selected
+        return HStack(spacing: 8) {
+            Button {
+                withAnimation(.smooth(duration: 0.25)) { tool = selected ? nil : t.id }
+            } label: {
+                HStack(spacing: 8) {
+                    ProviderMark(provider: t.id, size: 13)
+                        .frame(width: 16)
+                    Text(t.id).font(.system(size: 11.5)).lineLimit(1).frame(width: 92, alignment: .leading)
+                    GeometryReader { geo in
+                        Capsule().fill(ProviderPalette.color(for: t.id).opacity(0.16))
+                            .overlay(alignment: .leading) {
+                                Capsule().fill(ProviderPalette.color(for: t.id).opacity(on || selected ? 1 : 0.85))
+                                    .frame(width: geo.size.width * (appeared ? t.cost / toolMax : 0))
+                                    .animation(.smooth(duration: 0.7).delay(0.04 * Double(i)), value: appeared)
+                            }
+                    }
+                    .frame(height: 5)
+                    Text(on ? "\(Fmt.count(t.messages)) msgs" : Fmt.money(t.cost))
+                        .font(.system(size: 11.5, weight: .medium)).monospacedDigit()
+                        .foregroundStyle(on ? .secondary : .primary)
+                        .frame(minWidth: 52, alignment: .trailing)
+                }
+                .padding(.vertical, 2)
+                .opacity(dim ? 0.4 : 1)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(t.id), \(Fmt.money(t.cost))")
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .onHover { h in h ? hover.enter(key, delay: 0) : hover.leave(key) }
+
+            if selected, !isPickedPastDay {
+                Button {
+                    onAgentsJump(t.id)
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 14, height: 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Show \(t.id) agent sessions")
+            }
+        }
+        .animation(.smooth(duration: 0.25), value: tool)
     }
 }
 
@@ -1111,9 +1393,43 @@ fileprivate struct ProvidersWeek: View {
 fileprivate struct ProvidersAgents: View {
     @Environment(UsageStore.self) private var store
     var onSelect: (SessionRow) -> Void
+    /// Tool carried from Spend's By tool jump (display name); nil shows all.
+    var toolFilter: String?
+    var onClearTool: () -> Void
 
     var body: some View {
-        AgentsByProject(sessions: store.sessions, live: store.liveSessions, onSelect: onSelect)
+        let sessions = filtered(store.sessions)
+        let live = filtered(store.liveSessions)
+        VStack(alignment: .leading, spacing: 10) {
+            if let toolFilter {
+                HStack(spacing: 6) {
+                    ProviderMark(provider: toolFilter, size: 13)
+                    Text(toolFilter).font(.system(size: 11.5, weight: .semibold)).lineLimit(1)
+                    Text("· \(sessions.count) today").font(.system(size: 11)).foregroundStyle(.secondary)
+                    Spacer(minLength: 4)
+                    Button(action: onClearTool) {
+                        HStack(spacing: 4) {
+                            Text("All tools").lineLimit(1)
+                            Image(systemName: "xmark").font(.system(size: 8, weight: .semibold))
+                        }
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(.secondary)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Capsule().fill(Color.primary.opacity(0.08)))
+                        .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear tool filter")
+                }
+            }
+            AgentsByProject(sessions: sessions, live: live, onSelect: onSelect)
+        }
+        .animation(.smooth(duration: 0.25), value: toolFilter)
+    }
+
+    private func filtered(_ sessions: [SessionRow]) -> [SessionRow] {
+        guard let toolFilter else { return sessions }
+        return sessions.filter { Fmt.client($0.client) == toolFilter }
     }
 }
 

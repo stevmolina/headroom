@@ -26,12 +26,15 @@ struct LimitRow: Identifiable, Hashable {
     var behindPace: Bool { pace.map { remaining < $0 - 2 } ?? false }
 }
 
-/// A provider block in the Limits section.
+/// A provider block in the Limits section: one card from tokscale, so one
+/// signed-in account (or one Antigravity quota group).
 struct LimitGroup: Identifiable, Hashable {
     var id: String
     var provider: String
     var group: String?
     var plan: String?
+    /// The signed-in account's email, when tokscale reports one.
+    var email: String? = nil
     var rows: [LimitRow]
     /// Free full resets the provider has granted (Codex), when any.
     var freeResets: Int = 0
@@ -41,7 +44,31 @@ struct LimitGroup: Identifiable, Hashable {
         return "\(provider) · \(group)"
     }
 
+    /// Who this card belongs to: email first, then the quota-group label.
+    var accountLabel: String? {
+        if let email, !email.isEmpty { return email }
+        return group
+    }
+
+    /// Antigravity's cards are quota groups, not signed-in accounts.
+    var isQuotaGroup: Bool { email == nil && group != nil }
+
     var lowest: Double { rows.map(\.remaining).min() ?? 100 }
+
+    /// For each limit, in first-seen order, the row with the least left
+    /// across a provider's accounts: the collapsed tile's summary.
+    static func summaryRows(_ accounts: [LimitGroup]) -> [LimitRow] {
+        var order: [String] = []
+        var worst: [String: LimitRow] = [:]
+        for account in accounts {
+            for row in account.rows {
+                let key = row.rawLabel.lowercased()
+                if worst[key] == nil { order.append(key); worst[key] = row }
+                else if row.remaining < worst[key]!.remaining { worst[key] = row }
+            }
+        }
+        return order.compactMap { worst[$0] }
+    }
 }
 
 enum Level {
@@ -297,9 +324,10 @@ final class UsageStore {
     var windowPeaks: [String: [QuotaHistory.WindowPeak]] { history.windowPeaks }
 
     var limitGroups: [LimitGroup] {
-        usage.map { card in
+        usage.enumerated().map { index, card in
             let group = card.account?.label
-            let id = card.provider + (group.map { "/" + $0 } ?? "")
+            // Unique per account: two Claude cards must not share one id.
+            let id = card.provider + "/" + (card.account?.id ?? card.email ?? group ?? "\(index)")
             let rows = card.metrics.map { m -> LimitRow in
                 let rowId = id + "#" + m.label
                 return LimitRow(
@@ -313,7 +341,8 @@ final class UsageStore {
                     rawLabel: m.label
                 )
             }
-            return LimitGroup(id: id, provider: card.provider, group: group, plan: card.plan, rows: rows,
+            return LimitGroup(id: id, provider: card.provider, group: group, plan: card.plan,
+                              email: card.email, rows: rows,
                               freeResets: card.resetCredits?.availableCount ?? 0)
         }
     }

@@ -82,6 +82,16 @@ final class HeadroomTests: XCTestCase {
         XCTAssertEqual(problems.first?.fix, "Signed out. Run cursor-agent login in a terminal.")
     }
 
+    func testProblemAdviceIsShortAndPlain() {
+        let grok = "Grok usage unavailable: Grok credential #1 failed: Grok usage unavailable: Grok credits request failed: NEEDS_AUTH; Grok billing response was not recognized; Grok subscriptions request failed (HTTP 403 Forbidden)"
+        XCTAssertEqual(ProviderProblem(provider: "Grok", message: grok).fix, "Signed out. Run grok login in a terminal.")
+        XCTAssertEqual(ProviderProblem(provider: "Copilot", message: "Copilot returned 403 Forbidden").fix,
+                       "Access denied. Your plan may not include usage data.")
+        let odd = ProviderProblem(provider: "Zed", message: "Something odd happened. More detail follows here.").fix
+        XCTAssertEqual(odd, "Something odd happened")
+        XCTAssertLessThanOrEqual(ProviderProblem.brief(String(repeating: "x", count: 300)).count, 90)
+    }
+
     func testPercentMatchesTokscaleRounding() {
         XCTAssertEqual(Fmt.percent(47.85885), "48%")
         XCTAssertEqual(Fmt.percent(1.3384), "1%")
@@ -221,19 +231,71 @@ final class HeadroomTests: XCTestCase {
         let agOther = LimitGroup(id: "Antigravity/Claude and GPT models", provider: "Antigravity", group: "Claude and GPT models", plan: nil, rows: [])
         let grok = LimitGroup(id: "Grok", provider: "Grok", group: nil, plan: nil, rows: [])
 
+        // One tile per provider: both Antigravity pools are tabs in one tile.
         let tiles = ProviderTileItem.build(from: [claude, agGemini, agOther, grok])
-        XCTAssertEqual(tiles.map(\.id), ["Claude", "Antigravity/Gemini Models", "Grok"])
-        XCTAssertEqual(tiles[1].extras.map(\.id), ["Antigravity/Claude and GPT models"])
+        XCTAssertEqual(tiles.map(\.id), ["claude", "antigravity", "grok"])
+        XCTAssertEqual(tiles[1].accounts.map(\.id), ["Antigravity/Gemini Models", "Antigravity/Claude and GPT models"])
+        XCTAssertTrue(tiles[1].isMultiAccount)
+        XCTAssertEqual(tiles[1].accountsNoun, "groups")
 
-        // Order-independent: non-Gemini before Gemini still folds into Gemini.
+        // Order-independent: provider order follows first appearance.
         let reversed = ProviderTileItem.build(from: [agOther, claude, agGemini])
-        XCTAssertEqual(reversed.map(\.id), ["Claude", "Antigravity/Gemini Models"])
-        XCTAssertEqual(reversed[1].extras.map(\.id), ["Antigravity/Claude and GPT models"])
+        XCTAssertEqual(reversed.map(\.id), ["antigravity", "claude"])
+        XCTAssertEqual(reversed[0].accounts.count, 2)
 
         // Fallback when no Gemini group exists: keep the card visible.
         let fallback = ProviderTileItem.build(from: [claude, agOther])
-        XCTAssertEqual(fallback.map(\.id), ["Claude", "Antigravity/Claude and GPT models"])
-        XCTAssertTrue(fallback[1].extras.isEmpty)
+        XCTAssertEqual(fallback.map(\.id), ["claude", "antigravity"])
+        XCTAssertEqual(fallback[1].accounts.map(\.id), ["Antigravity/Claude and GPT models"])
+    }
+
+    func testSpendToolRowsAndFilter() {
+        let day: [GraphDay.ClientModel] = [
+            .init(client: "claude", modelId: "claude-opus-5-5", cost: 3.0, messages: 100),
+            .init(client: "claude", modelId: "claude-sonnet-5-5", cost: 1.0, messages: 43),
+            .init(client: "antigravity-cli", modelId: "gemini-3-pro", cost: 2.0, messages: 50),
+            .init(client: "codex", modelId: "gpt-6.1-sol", cost: 0, messages: 5),
+        ]
+        XCTAssertEqual(SpendTools.rows(day), [
+            .init(id: "Claude Code", cost: 4.0, messages: 143),
+            .init(id: "Antigravity", cost: 2.0, messages: 50),
+        ])
+        XCTAssertEqual(SpendTools.filtered(day, tool: "Claude Code").map(\.modelId),
+                       ["claude-opus-5-5", "claude-sonnet-5-5"])
+        XCTAssertEqual(SpendTools.filtered(day, tool: nil).count, 4)
+        XCTAssertTrue(SpendTools.filtered(day, tool: "Nothing here").isEmpty)
+    }
+
+    func testTwoClaudeAccountsShareOneTileWithTabs() throws {
+        let json = """
+        [{"provider":"Claude","plan":"Team 5x","email":"steven@work.example",
+          "metrics":[{"label":"Session","used_percent":4,"remaining_percent":96,"remaining_label":null,"resets_at":null},
+                     {"label":"Weekly","used_percent":68,"remaining_percent":32,"remaining_label":null,"resets_at":null}]},
+         {"provider":"Claude","plan":"Max 20x","email":"steven@personal.example",
+          "metrics":[{"label":"Session","used_percent":59,"remaining_percent":41,"remaining_label":null,"resets_at":null},
+                     {"label":"Weekly","used_percent":22,"remaining_percent":78,"remaining_label":null,"resets_at":null}]}]
+        """
+        let cards = try Tokscale.decoder.decode([ProviderUsage].self, from: Data(json.utf8))
+        XCTAssertEqual(cards.map(\.email), ["steven@work.example", "steven@personal.example"])
+
+        let groups = cards.map { card in
+            LimitGroup(id: card.email!, provider: card.provider, group: nil, plan: card.plan, email: card.email,
+                       rows: card.metrics.map {
+                           LimitRow(id: $0.label, metric: $0.label, remaining: $0.remainingPercent,
+                                    used: $0.usedPercent, resetsAt: nil, rawLabel: $0.label)
+                       })
+        }
+        let tiles = ProviderTileItem.build(from: groups)
+        XCTAssertEqual(tiles.count, 1)
+        XCTAssertTrue(tiles[0].isMultiAccount)
+        XCTAssertEqual(tiles[0].accountsNoun, "accounts")
+        XCTAssertEqual(tiles[0].accounts.map(\.accountLabel), ["steven@work.example", "steven@personal.example"])
+        // Collapsed summary: least left per limit across both accounts.
+        XCTAssertEqual(tiles[0].primary.rows.map(\.remaining), [41, 32])
+        XCTAssertNil(tiles[0].primary.plan)
+        // Tabs read as the account's organisation, warnings as name (org).
+        XCTAssertEqual(tiles[0].accounts.map(ProviderTileItem.tabTitle(for:)), ["Work", "Personal"])
+        XCTAssertEqual(ProviderTileItem.shortAccount("steven@personal.example"), "steven (personal)")
     }
 }
 
