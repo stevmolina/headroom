@@ -1,0 +1,50 @@
+<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="description" content="Headroom es una app de barra de menú para macOS que te muestra cuánto te queda en Claude, Codex, Grok y más."><link rel="icon" href="favicon.svg"><title>Headroom · Tu cuota de IA, de un vistazo</title><style>
+@import url('https://fonts.googleapis.com/css2?family=Archivo+Black&family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;700&display=swap');
+:root{--v:#5f2cff;--y:#fff;--k:#111;--w:#fff;--vm:#f1ebff}
+*,*::before,*::after{box-sizing:border-box}
+html{scroll-behavior:smooth}
+body{margin:0;font:17px/1.55 Inter,-apple-system,system-ui,sans-serif;color:var(--w);background:var(--v)}
+a{color:inherit;text-decoration:none}
+.shell{width:min(1260px,calc(100% - 112px));margin-inline:auto}
+.top{height:96px;display:flex;align-items:center;justify-content:space-between}
+.wordmark{display:inline-flex;align-items:center;gap:12px;font:400 24px 'Archivo Black';letter-spacing:-.03em}
+.nav{display:flex;gap:30px;font:500 14px 'JetBrains Mono'}
+.nav a:hover{text-decoration:underline;text-underline-offset:5px}
+.kicker{font:700 13px 'JetBrains Mono';letter-spacing:.09em;text-transform:uppercase;display:flex;align-items:center;gap:11px;margin:0 0 26px}
+.kicker::before{content:'';height:2px;width:26px;background:currentColor}
+h1,h2,h3{font-family:'Archivo Black';font-weight:400;margin:0;text-transform:uppercase}
+h1{font-size:clamp(40px,4.35vw,66px);letter-spacing:-.035em;line-height:.95}
+h1 span{display:block;white-space:nowrap}
+h1 em{font-style:normal;background:var(--w);color:var(--v);padding:0 .14em;display:inline-block;margin-left:-.05em}
+h2{font-size:clamp(32px,3.6vw,52px);letter-spacing:-.03em;line-height:1}
+h3{font-size:24px;letter-spacing:-.02em;line-height:1.05}
+.dek{font-size:21px;max-width:36ch;color:var(--vm);margin:30px 0 30px;line-height:1.5}
+.actions{display:flex;flex-wrap:wrap;align-items:center;gap:14px 24px}
+.btn{display:inline-flex;gap:12px;align-items:center;min-height:54px;padding:12px 22px;background:var(--w);color:var(--v);font-weight:700;font-size:16px;border:3px solid #000;box-shadow:5px 5px 0 #000;transition:transform .16s,box-shadow .16s}
+.btn:hover{transform:translate(2px,2px);box-shadow:3px 3px 0 #000}
+.link{font-weight:600;display:inline-flex;gap:9px;align-items:center;min-height:45px}
+.link:hover{text-decoration:underline;text-underline-offset:5px}
+.meta{font:400 12px 'JetBrains Mono';color:var(--vm);margin:22px 0 0}
+.stage{margin:0;position:relative;background:#0a0a0a;border:3px solid var(--w);min-height:650px;display:grid;place-items:center;padding:31px 24px;overflow:hidden;isolation:isolate}
+.stage::before{content:'';position:absolute;inset:0;z-index:-1;opacity:.12;background-image:linear-gradient(to right,#fff 1px,transparent 1px),linear-gradient(to bottom,#fff 1px,transparent 1px);background-size:46px 46px}
+.panel{display:block;width:min(372px,90%);height:auto;border:3px solid #000;box-shadow:10px 10px 0 #000}
+.code{font:500 15px/1.7 'JetBrains Mono';margin:0;padding:22px 26px;background:var(--k);color:var(--y);overflow:auto;white-space:pre}
+.play{position:absolute;inset:0;display:grid;place-items:center;background:none;border:0;cursor:pointer}
+.play i{width:96px;height:96px;background:var(--y);border:3px solid #000;box-shadow:5px 5px 0 #000;display:grid;place-items:center}
+.play i::after{content:'';border-left:26px solid #111;border-top:16px solid transparent;border-bottom:16px solid transparent;margin-left:8px}
+.vid{position:relative;aspect-ratio:16/9;background:#000;border:3px solid var(--w);box-shadow:10px 10px 0 #000;overflow:hidden}
+.vid video{width:100%;height:100%;display:block;object-fit:cover}
+.foot{display:flex;justify-content:space-between;align-items:center;padding:34px 0 44px;font:400 13px 'JetBrains Mono'}
+@media(max-width:900px){.shell{width:calc(100% - 40px)}.nav{display:none}h1 span{white-space:normal}}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+@media(max-width:900px){.hero,.in,.feat .row{grid-template-columns:1fr!important}.hero{gap:36px!important;padding-block:36px 56px!important}.stage{min-height:0!important;padding:22px 14px!important}.hero .stage{margin-bottom:0!important}.frow{grid-template-columns:1fr!important;gap:6px!important}.top{height:72px}.wordmark{font-size:20px}h1{font-size:clamp(28px,8vw,46px)}h2{font-size:clamp(26px,7.4vw,40px)}.dek{font-size:17px}.feat .n{font-size:60px!important}.in{gap:36px!important}.code{font-size:11.5px;padding:16px}.feat,.demo,.inst{padding-block:56px!important}.hero>section{padding-bottom:0!important}.foot{flex-direction:column;gap:10px;align-items:flex-start}.panel{box-shadow:6px 6px 0 #000!important}.play i{width:68px;height:68px}}
+.hero{display:grid;grid-template-columns:1.08fr 1fr;gap:58px;align-items:center;padding-block:60px 90px}
+.feat{background:var(--y);color:var(--k);padding-block:84px}.feat h2{margin-bottom:36px}
+.frow{display:grid;grid-template-columns:90px 1fr 1.25fr;gap:32px;align-items:baseline;border-top:3px solid var(--k);padding-block:30px}.frow:last-child{border-bottom:3px solid var(--k)}
+.frow .n{font:700 15px 'JetBrains Mono'}.frow h3{font-size:30px}.frow p{margin:0;font-size:18px}
+.demo{padding-block:96px}.demo .in{display:grid;grid-template-columns:1.5fr 1fr;gap:64px;align-items:center}.demo p{color:var(--vm);font-size:19px;margin:20px 0 0;max-width:30ch}
+.inst{background:#0a0a0a;padding-block:90px;text-align:left}.inst .in{display:grid;grid-template-columns:1.1fr 1fr;gap:64px;align-items:center}.inst .code{box-shadow:8px 8px 0 var(--v)}.inst p{color:#d8d3ea;font-size:19px;margin:20px 0 0;max-width:34ch}
+.inst .btn{margin-top:28px}.inst .mk{color:var(--v);margin-bottom:26px}.endw{background:#0a0a0a;color:#fff;border-top:1px solid #2a2a2a}</style></head><body><header class="shell top"><a class="wordmark" href="#"><svg viewBox="0 0 100 100" width="34" height="34" aria-hidden="true" style="color:currentColor"><path d="M48.24 8.04 A42 42 0 1 0 79.70 79.70" fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="round"/><circle cx="62" cy="9.75" r="6" fill="currentColor"/><rect x="32.5" y="28" width="11" height="44" rx="2" fill="currentColor"/><rect x="42" y="50" width="16" height="9" fill="currentColor"/><rect x="56.5" y="44" width="11" height="28" rx="2" fill="currentColor"/></svg>Headroom</a><nav class="nav"><a href="#demo">Demo</a><a href="#instalar">Instalar</a><a href="https://github.com/stevmolina/headroom">GitHub ↗</a></nav></header><main class="shell hero"><section><p class="kicker">Cuotas de IA para macOS</p><h1><span>Tu cuota de IA,</span><span><em>de un vistazo.</em></span></h1><p class="dek">Headroom vive en la barra de menú del Mac y te muestra cuánto te queda en Claude, Codex, Grok y más.</p><div class="actions"><a class="btn" href="#instalar">Instalar desde GitHub <span aria-hidden="true">↗</span></a><a class="link" href="#demo"><span aria-hidden="true">▷</span> Ver demo</a></div><p class="meta">Código abierto (MIT) · macOS 14+</p></section><figure class="stage"><img class="panel" src="assets/panel.png" width="762" height="940" alt="Panel de Headroom en modo oscuro con los límites de Claude, Codex, Antigravity y Grok."></figure></main><section class="feat"><div class="shell"><h2>Tres cosas, ninguna de más.</h2><div class="frow"><span class="n">01</span><h3>Un anillo, un número</h3><p>La barra de menú muestra el límite que está más cerca de agotarse. Gris normal, ámbar bajo 20%, rojo bajo 5%.</p></div><div class="frow"><span class="n">02</span><h3>Te avisa antes</h3><p>Si a tu ritmo se acaba antes del reinicio, lo dice: «se acaba en unas 2 h».</p></div><div class="frow"><span class="n">03</span><h3>Todo en un panel</h3><p>Límites por proveedor, gasto por modelo y las sesiones de agentes que están corriendo, con su costo.</p></div></div></section>
+<section class="demo" id="demo"><div class="shell in"><div class="vid"><video preload="none" poster="assets/poster.jpg" src="assets/headroom-demo.mp4" playsinline></video><button class="play" data-play aria-label="Reproducir la demo"><i></i></button></div><div><p class="kicker">Demo · 1 min</p><h2>Así se ve un día normal.</h2><p>Claude, Codex, Grok y Antigravity en un solo panel, con el gasto del día.</p></div></div></section>
+<section class="inst" id="instalar"><div class="shell in"><div><div class="mk"><svg viewBox="0 0 100 100" width="64" height="64" aria-hidden="true" style="color:currentColor"><path d="M48.24 8.04 A42 42 0 1 0 79.70 79.70" fill="none" stroke="currentColor" stroke-width="8" stroke-linecap="round"/><circle cx="62" cy="9.75" r="6" fill="currentColor"/><rect x="32.5" y="28" width="11" height="44" rx="2" fill="currentColor"/><rect x="42" y="50" width="16" height="9" fill="currentColor"/><rect x="56.5" y="44" width="11" height="28" rx="2" fill="currentColor"/></svg></div><h2>Instálalo y olvídate de los límites.</h2><p>Código abierto (MIT). Necesita macOS 14 o más y tokscale.</p><a class="btn" href="https://github.com/stevmolina/headroom">Ver en GitHub <span aria-hidden="true">↗</span></a></div><pre class="code">git clone https://github.com/stevmolina/headroom
+cd headroom && scripts/bundle.sh</pre></div></section><div class="endw"><footer class="shell foot"><span>Headroom · MIT</span><a href="https://github.com/stevmolina/headroom">github.com/stevmolina/headroom ↗</a></footer></div><script>document.querySelectorAll('[data-play]').forEach(b=>b.addEventListener('click',()=>{const v=b.parentElement.querySelector('video');b.hidden=true;v.controls=true;v.play()}))</script></body></html>
