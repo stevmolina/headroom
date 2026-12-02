@@ -78,9 +78,9 @@ struct DashProviders: View {
             withAnimation(.smooth(duration: 0.25)) { page = p }
         } else if c.hasPrefix("tile:") {
             let arg = String(c.dropFirst(5))
-            let groups = store.limitGroups
+            let tiles = ProviderTileItem.build(from: store.limitGroups)
             withAnimation(.smooth(duration: 0.3)) {
-                open = Int(arg).flatMap { groups.indices.contains($0) ? groups[$0].id : nil }
+                open = Int(arg).flatMap { tiles.indices.contains($0) ? tiles[$0].id : nil }
             }
         } else if c.hasPrefix("hover:") {
             let arg = String(c.dropFirst(6))
@@ -134,6 +134,38 @@ fileprivate struct ProvidersBar: View {
 
 // MARK: - Providers page
 
+/// One tile on the Providers grid. Antigravity folds its non-Gemini model pools
+/// (such as "Claude and GPT models") into the Gemini tile so they appear inside
+/// its expanded view instead of taking an extra card on the grid.
+struct ProviderTileItem: Identifiable, Equatable {
+    var primary: LimitGroup
+    var extras: [LimitGroup]
+
+    var id: String { primary.id }
+
+    static func build(from groups: [LimitGroup]) -> [ProviderTileItem] {
+        let isAntigravity: (LimitGroup) -> Bool = { $0.provider.lowercased().contains("antigravity") }
+        let isGemini: (LimitGroup) -> Bool = { ($0.group ?? "").lowercased().contains("gemini") }
+
+        let antigravity = groups.filter(isAntigravity)
+        guard let gemini = antigravity.first(where: isGemini) else {
+            return groups.map { ProviderTileItem(primary: $0, extras: []) }
+        }
+        let others = antigravity.filter { $0.id != gemini.id }
+        var result: [ProviderTileItem] = []
+        for g in groups {
+            if isAntigravity(g) {
+                if g.id == gemini.id {
+                    result.append(ProviderTileItem(primary: g, extras: others))
+                }
+            } else {
+                result.append(ProviderTileItem(primary: g, extras: []))
+            }
+        }
+        return result
+    }
+}
+
 fileprivate struct ProvidersPageView: View {
     @Environment(UsageStore.self) private var store
     var appeared: Bool
@@ -143,9 +175,10 @@ fileprivate struct ProvidersPageView: View {
 
     var body: some View {
         let groups = store.limitGroups
-        let rows = layoutRows(groups)
+        let tiles = ProviderTileItem.build(from: groups)
+        let rows = layoutRows(tiles)
         VStack(alignment: .leading, spacing: 12) {
-            if groups.isEmpty {
+            if tiles.isEmpty {
                 Placeholder(text: store.isRefreshingUsage ? "Reading quotas…" : "No quota data yet")
             }
             if let watch = watchLine(groups) {
@@ -159,13 +192,13 @@ fileprivate struct ProvidersPageView: View {
             VStack(spacing: 8) {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     Group {
-                        if row.count == 1, row[0].group.id == open {
+                        if row.count == 1, row[0].item.id == open {
                             tile(row[0], side: .leading)
                         } else {
                             HStack(alignment: .top, spacing: 8) {
-                                ForEach(Array(row.enumerated()), id: \.element.group.id) { i, item in
-                                    tile(item, side: i == 0 ? .leading : .trailing)
-                                        .zIndex(holdsHover(item.index) ? 1 : 0)
+                                ForEach(Array(row.enumerated()), id: \.element.item.id) { i, entry in
+                                    tile(entry, side: i == 0 ? .leading : .trailing)
+                                        .zIndex(holdsHover(entry.index) ? 1 : 0)
                                 }
                                 if row.count == 1 { Color.clear.frame(maxWidth: .infinity, maxHeight: 0) }
                             }
@@ -182,7 +215,7 @@ fileprivate struct ProvidersPageView: View {
     }
 
     private func openFirstIfAsked() {
-        if open == "__first__", let first = store.limitGroups.first?.id { open = first }
+        if open == "__first__", let first = ProviderTileItem.build(from: store.limitGroups).first?.id { open = first }
     }
 
     /// A tile whose limit tooltip is showing sits above the tiles below it.
@@ -190,25 +223,25 @@ fileprivate struct ProvidersPageView: View {
         (hover.forced ?? hover.key)?.hasPrefix("limit:\(index):") == true
     }
 
-    private func tile(_ item: (index: Int, group: LimitGroup), side: HorizontalAlignment) -> some View {
-        let g = item.group
-        return ProvidersTile(index: item.index, group: g, sessions: sessions(for: g), now: store.now,
-                             appeared: appeared, expanded: open == g.id, side: side, onSelect: onSelect) {
+    private func tile(_ entry: (index: Int, item: ProviderTileItem), side: HorizontalAlignment) -> some View {
+        let g = entry.item.primary
+        return ProvidersTile(index: entry.index, group: g, extras: entry.item.extras, sessions: sessions(for: g),
+                             now: store.now, appeared: appeared, expanded: open == g.id, side: side, onSelect: onSelect) {
             open = open == g.id ? nil : g.id
         }
         .frame(maxWidth: .infinity)
     }
 
     /// Pairs of tiles; the open one sits alone on a full-width row.
-    private func layoutRows(_ groups: [LimitGroup]) -> [[(index: Int, group: LimitGroup)]] {
-        var rows: [[(index: Int, group: LimitGroup)]] = []
-        var pending: [(index: Int, group: LimitGroup)] = []
-        for (i, g) in groups.enumerated() {
-            if g.id == open {
+    private func layoutRows(_ tiles: [ProviderTileItem]) -> [[(index: Int, item: ProviderTileItem)]] {
+        var rows: [[(index: Int, item: ProviderTileItem)]] = []
+        var pending: [(index: Int, item: ProviderTileItem)] = []
+        for (i, item) in tiles.enumerated() {
+            if item.id == open {
                 if !pending.isEmpty { rows.append(pending); pending = [] }
-                rows.append([(i, g)])
+                rows.append([(i, item)])
             } else {
-                pending.append((i, g))
+                pending.append((i, item))
                 if pending.count == 2 { rows.append(pending); pending = [] }
             }
         }
@@ -247,6 +280,7 @@ fileprivate struct ProvidersPageView: View {
 fileprivate struct ProvidersTile: View {
     var index: Int
     var group: LimitGroup
+    var extras: [LimitGroup] = []
     var sessions: [SessionRow]
     var now: Date
     var appeared: Bool
@@ -383,23 +417,11 @@ fileprivate struct ProvidersTile: View {
 
     private var detail: some View {
         VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 11) {
-                ForEach(group.rows) { row in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(row.metric).font(.system(size: 11.5, weight: .medium))
-                            Spacer()
-                            Text("\(Fmt.percent(row.remaining)) left")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(Theme.text(for: Level(remaining: row.remaining)))
-                        }
-                        PaceBar(row: row, animateIn: appeared, provider: group.provider)
-                        Text(paceSentence(row, group: group, now: now))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
+            quotaRows(for: group)
+            ForEach(extras) { extra in
+                VStack(alignment: .leading, spacing: 8) {
+                    SectionHeader(title: extra.group ?? extra.provider, trailing: extra.plan)
+                    quotaRows(for: extra)
                 }
             }
             if !models.isEmpty {
@@ -446,6 +468,28 @@ fileprivate struct ProvidersTile: View {
                 }
             } else {
                 Text("No sessions today.").font(.system(size: 10.5)).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private func quotaRows(for target: LimitGroup) -> some View {
+        VStack(alignment: .leading, spacing: 11) {
+            ForEach(target.rows) { row in
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(row.metric).font(.system(size: 11.5, weight: .medium))
+                        Spacer()
+                        Text("\(Fmt.percent(row.remaining)) left")
+                            .font(.system(size: 11.5, weight: .semibold))
+                            .monospacedDigit()
+                            .foregroundStyle(Theme.text(for: Level(remaining: row.remaining)))
+                    }
+                    PaceBar(row: row, animateIn: appeared, provider: target.provider)
+                    Text(paceSentence(row, group: target, now: now))
+                        .font(.system(size: 10.5))
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         }
     }
