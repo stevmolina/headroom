@@ -145,15 +145,18 @@ struct DashProviders: View {
             }
         } else if c.hasPrefix("day:") {
             let arg = String(c.dropFirst(4))
-            let series = store.weekSeries
+            let series = store.dailySeries
             withAnimation(.smooth(duration: 0.25)) {
                 page = .spend
                 spendRange = .today
                 if arg == "today" || arg == "none" {
                     spendDay = nil
-                } else if let idx = Int(arg), series.indices.contains(idx) {
-                    let d = series[idx].date
-                    spendDay = Calendar.current.isDateInToday(d) ? nil : d
+                } else if let idx = Int(arg) {
+                    let resolved = idx < 0 ? series.count - 1 + idx : idx
+                    if series.indices.contains(resolved) {
+                        let d = series[resolved].date
+                        spendDay = Calendar.current.isDateInToday(d) ? nil : d
+                    }
                 }
             }
         }
@@ -851,9 +854,10 @@ fileprivate struct ProvidersSpend: View {
                 }
             }
 
-            ProvidersWeek(series: store.weekSeries, appeared: appeared, selectedDay: $selectedDay)
+            ProvidersWeek(series: store.dailySeries, appeared: appeared, selectedDay: $selectedDay)
         }
         .animation(.smooth(duration: 0.25), value: selectedDay)
+        .onAppear { store.ensureMonthLoaded() }
     }
 }
 
@@ -915,12 +919,13 @@ fileprivate struct ProvidersDonut: View {
     }
 }
 
-/// The last 7 days. Hovering a day shows its spend in the header;
-/// clicking one loads that day into the Spend stats above.
+/// Scrollable daily bar strip (up to 30 days, anchored to the latest 7).
+/// Hovering a day shows its spend in the header; clicking any day loads it above.
 fileprivate struct ProvidersWeek: View {
     var series: [(date: Date, cost: Double)]
     var appeared: Bool
     @Binding var selectedDay: Date?
+    @State private var anchorIndex: Int?
     private let hover = ProvidersHover.shared
 
     private var selected: Int? {
@@ -945,9 +950,14 @@ fileprivate struct ProvidersWeek: View {
         f.setLocalizedDateFormatFromTemplate("EEEEE")
         return f
     }()
+    private static let dayNum: DateFormatter = {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("d")
+        return f
+    }()
     private static let long: DateFormatter = {
         let f = DateFormatter()
-        f.setLocalizedDateFormatFromTemplate("EEEE d")
+        f.setLocalizedDateFormatFromTemplate("EEE MMM d")
         return f
     }()
 
@@ -961,60 +971,133 @@ fileprivate struct ProvidersWeek: View {
         let total = series.reduce(0) { $0 + $1.cost }
         let h = hovered.flatMap { series.indices.contains($0) ? $0 : nil }
         let active = h ?? selected
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("LAST 7 DAYS")
-                    .font(.system(size: 10, weight: .semibold))
-                    .tracking(0.7)
-                    .foregroundStyle(.secondary)
-                Spacer()
-                if let active {
-                    Text("\(Self.long.string(from: series[active].date)) · ")
-                        .font(.system(size: 10.5)).foregroundStyle(.secondary)
-                    + Text(Fmt.money(series[active].cost))
-                        .font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.primary)
-                } else {
-                    Text("\(Fmt.money(total)) · avg \(Fmt.money(total / Double(max(series.count, 1))))")
-                        .font(.system(size: 10.5)).foregroundStyle(.secondary)
-                }
-            }
-            .monospacedDigit()
-            HStack(alignment: .bottom, spacing: 0) {
-                ForEach(Array(series.enumerated()), id: \.offset) { i, day in
-                    let isToday = i == series.count - 1
-                    let isPicked = selected == i
-                    let on = h == i || isPicked
-                    Button {
-                        pick(day.date)
-                    } label: {
-                        VStack(spacing: 5) {
-                            ZStack(alignment: .bottom) {
-                                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                    .fill(ProviderPalette.accent.opacity(on ? 0.2 : 0.1))
-                                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                    .fill(ProviderPalette.accent.opacity(on ? 1 : isToday && selected == nil ? 0.88 : 0.42))
-                                    .frame(height: max(2, 46 * CGFloat(appeared ? day.cost / maxCost : 0)))
-                            }
-                            .frame(width: 22, height: 46)
-                            .overlay {
-                                if isPicked {
-                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
-                                        .strokeBorder(ProviderPalette.accent, lineWidth: 1.5)
-                                        .padding(-2)
+        let canScroll = series.count > 7
+        let currentEnd = anchorIndex ?? max(0, series.count - 1)
+
+        ScrollViewReader { proxy in
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(canScroll ? "LAST \(series.count) DAYS" : "LAST 7 DAYS")
+                        .font(.system(size: 10, weight: .semibold))
+                        .tracking(0.7)
+                        .foregroundStyle(.secondary)
+                    if canScroll {
+                        HStack(spacing: 2) {
+                            Button {
+                                let target = max(0, currentEnd - 7)
+                                anchorIndex = target
+                                withAnimation(.smooth(duration: 0.28)) {
+                                    proxy.scrollTo(target, anchor: .trailing)
                                 }
+                            } label: {
+                                Image(systemName: "chevron.left")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 16, height: 16)
+                                    .contentShape(Rectangle())
                             }
-                            Text(Self.short.string(from: day.date))
-                                .font(.system(size: 9, weight: isToday || on ? .semibold : .regular))
-                                .foregroundStyle(on ? .primary : .secondary)
+                            .buttonStyle(.plain)
+                            .disabled(currentEnd <= 6)
+                            .opacity(currentEnd <= 6 ? 0.3 : 1)
+                            .help("Earlier days")
+
+                            Button {
+                                let target = min(series.count - 1, currentEnd + 7)
+                                anchorIndex = target
+                                withAnimation(.smooth(duration: 0.28)) {
+                                    proxy.scrollTo(target, anchor: .trailing)
+                                }
+                            } label: {
+                                Image(systemName: "chevron.right")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                                    .frame(width: 16, height: 16)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(currentEnd >= series.count - 1)
+                            .opacity(currentEnd >= series.count - 1 ? 0.3 : 1)
+                            .help("Later days")
                         }
-                        .frame(maxWidth: .infinity)
-                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(.plain)
-                    .onHover { inside in inside ? hover.enter("week:\(i)", delay: 0) : hover.leave("week:\(i)") }
+                    Spacer(minLength: 4)
+                    if let active {
+                        Text("\(Self.long.string(from: series[active].date)) · ")
+                            .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                        + Text(Fmt.money(series[active].cost))
+                            .font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.primary)
+                    } else {
+                        Text("\(Fmt.money(total)) · avg \(Fmt.money(total / Double(max(series.count, 1))))")
+                            .font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    }
+                }
+                .monospacedDigit()
+
+                GeometryReader { geo in
+                    let slotWidth = max(36, geo.size.width / 7)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(alignment: .bottom, spacing: 0) {
+                            ForEach(Array(series.enumerated()), id: \.offset) { i, day in
+                                let isToday = i == series.count - 1
+                                let isPicked = selected == i
+                                let on = h == i || isPicked
+                                Button {
+                                    pick(day.date)
+                                } label: {
+                                    VStack(spacing: 3) {
+                                        ZStack(alignment: .bottom) {
+                                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                                .fill(ProviderPalette.accent.opacity(on ? 0.2 : 0.1))
+                                            RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                                .fill(ProviderPalette.accent.opacity(on ? 1 : isToday && selected == nil ? 0.88 : 0.42))
+                                                .frame(height: max(2, 46 * CGFloat(appeared ? day.cost / maxCost : 0)))
+                                        }
+                                        .frame(width: 22, height: 46)
+                                        .overlay {
+                                            if isPicked {
+                                                RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                                    .strokeBorder(ProviderPalette.accent, lineWidth: 1.5)
+                                                    .padding(-2)
+                                            }
+                                        }
+                                        VStack(spacing: 0) {
+                                            Text(Self.short.string(from: day.date))
+                                                .font(.system(size: 9, weight: isToday || on ? .semibold : .regular))
+                                                .foregroundStyle(on ? .primary : .secondary)
+                                            Text(Self.dayNum.string(from: day.date))
+                                                .font(.system(size: 8))
+                                                .monospacedDigit()
+                                                .foregroundStyle(on ? .secondary : .tertiary)
+                                        }
+                                    }
+                                    .frame(width: slotWidth)
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .id(i)
+                                .onHover { inside in inside ? hover.enter("week:\(i)", delay: 0) : hover.leave("week:\(i)") }
+                            }
+                        }
+                        .padding(.top, 2)
+                        .animation(.spring(response: 0.8, dampingFraction: 0.85).delay(0.05), value: appeared)
+                    }
+                    .defaultScrollAnchor(.trailing)
+                }
+                .frame(height: 74)
+            }
+            .onChange(of: selectedDay) { _, _ in
+                if let idx = selected {
+                    anchorIndex = max(6, min(series.count - 1, idx + 3))
+                    withAnimation(.smooth(duration: 0.25)) {
+                        proxy.scrollTo(idx, anchor: .center)
+                    }
+                } else {
+                    anchorIndex = max(0, series.count - 1)
+                    withAnimation(.smooth(duration: 0.25)) {
+                        proxy.scrollTo(max(0, series.count - 1), anchor: .trailing)
+                    }
                 }
             }
-            .animation(.spring(response: 0.8, dampingFraction: 0.85).delay(0.05), value: appeared)
         }
         .padding(12)
         .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Color.primary.opacity(0.045)))
