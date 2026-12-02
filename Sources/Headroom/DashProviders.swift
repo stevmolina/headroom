@@ -620,40 +620,36 @@ fileprivate struct ProvidersTile: View {
 
     // MARK: Open tile
 
-    /// One tab per account: tap one to see only that account's limits.
+    private var selectedTabIndex: Int {
+        accounts.indices.contains(accountTab) ? accountTab : 0
+    }
+
+    /// One chip per account: tap one to see only that account's limits.
+    /// The picked chip fills with the provider colour.
     private var accountTabs: some View {
-        HStack(spacing: 3) {
+        HStack(spacing: 7) {
             ForEach(Array(accounts.enumerated()), id: \.offset) { i, account in
-                let on = i == (accounts.indices.contains(accountTab) ? accountTab : 0)
+                let on = i == selectedTabIndex
                 Button {
                     withAnimation(.smooth(duration: 0.25)) { accountTab = i }
                 } label: {
                     HStack(spacing: 5) {
                         Text(ProviderTileItem.tabTitle(for: account)).lineLimit(1)
-                        Text(Fmt.percent(account.lowest))
-                            .monospacedDigit()
-                            .foregroundStyle(on ? Theme.text(for: Level(remaining: account.lowest)) : .secondary)
+                        Text(Fmt.percent(account.lowest)).monospacedDigit()
                     }
-                    .font(.system(size: 11, weight: on ? .semibold : .medium))
-                    .foregroundStyle(on ? .primary : .secondary)
-                    .padding(.horizontal, 10).padding(.vertical, 5)
-                    .frame(maxWidth: .infinity)
-                    .background {
-                        if on {
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(Color(nsColor: .controlBackgroundColor))
-                                .shadow(color: .black.opacity(0.08), radius: 2, y: 1)
-                        }
-                    }
-                    .contentShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(on ? .white : .secondary)
+                    .padding(.horizontal, 11).padding(.vertical, 6)
+                    .background(Capsule().fill(on ? tint : Color.primary.opacity(0.06)))
+                    .overlay(Capsule().strokeBorder(on ? tint : Color.primary.opacity(0.08), lineWidth: 1))
+                    .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(account.accountLabel ?? account.provider)
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
+            Spacer(minLength: 0)
         }
-        .padding(3)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.06)))
         .animation(.smooth(duration: 0.25), value: accountTab)
     }
 
