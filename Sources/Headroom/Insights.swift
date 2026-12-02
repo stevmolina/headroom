@@ -45,7 +45,11 @@ struct PlanInsight: Identifiable, Hashable {
     var shortName: String {
         switch provider.lowercased() {
         case "opencode": return "OC"
-        case "antigravity": return "AG"
+        case "antigravity":
+            let g = (group ?? "").lowercased()
+            if g.contains("gemini") { return "AG·G" }
+            if g.contains("claude") || g.contains("gpt") { return "AG·C" }
+            return "AG"
         default: return provider
         }
     }
@@ -494,7 +498,7 @@ private struct ForecastPlot: View {
             SectionHeader(title: "Projected use by reset", trailing: "% of each plan")
             GeometryReader { geo in
                 let plotWidth = max(0, geo.size.width - gutter)
-                let columnWidth = plotWidth / CGFloat(max(1, min(plans.count, 6)))
+                let columnWidth = plotWidth / CGFloat(max(1, min(plans.count, 7)))
                 let capY = baseline - scaleHeight * 100 / maxScale
                 let bandHeight = scaleHeight * 25 / maxScale
                 ZStack(alignment: .topLeading) {
@@ -510,7 +514,7 @@ private struct ForecastPlot: View {
                     chartLabel("sweet spot", y: capY + max(8, bandHeight / 2))
 
                     ScrollViewReader { reader in
-                        ScrollView(.horizontal, showsIndicators: plans.count > 6) {
+                        ScrollView(.horizontal, showsIndicators: plans.count > 7) {
                             HStack(spacing: 0) {
                                 ForEach(plans) { plan in
                                     column(plan, width: columnWidth, scale: maxScale)
@@ -518,9 +522,9 @@ private struct ForecastPlot: View {
                                 }
                             }
                         }
-                        .scrollDisabled(plans.count <= 6)
+                        .scrollDisabled(plans.count <= 7)
                         .onChange(of: selectedPlanID, initial: true) { _, selection in
-                            if let selection, plans.count > 6 {
+                            if let selection, plans.count > 7 {
                                 reader.scrollTo(selection, anchor: .center)
                             }
                         }
@@ -579,7 +583,7 @@ private struct ForecastPlot: View {
                                     .padding(-2)
                             }
                         }
-                        .frame(width: min(34, max(8, width - 10)), height: height)
+                        .frame(width: min(32, max(8, width - 8)), height: height)
                 }
                 .frame(height: baseline, alignment: .bottom)
                 Text(plan.shortName)
@@ -672,7 +676,7 @@ struct WasteDetailView: View {
                     HStack(spacing: 6) {
                         Text(provider.displayName).fontWeight(.medium)
                         Spacer(minLength: 0)
-                        Text("\(Fmt.money(provider.spend)) · \(Fmt.count(provider.count)) chats")
+                        Text("\(Fmt.money(provider.spend)) · \(provider.count == 1 ? "1 chat" : "\(Fmt.count(provider.count)) chats")")
                             .foregroundStyle(.secondary).monospacedDigit()
                     }
                     .font(.system(size: 11))
