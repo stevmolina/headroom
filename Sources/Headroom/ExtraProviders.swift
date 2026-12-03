@@ -5,6 +5,9 @@ import Foundation
 struct ProviderProblem: Codable, Hashable, Identifiable, Error {
     var provider: String
     var message: String
+    var missingMuseQuota: Bool? = nil
+    var lastReadingAt: Date? = nil
+    var quotaResetPassed: Bool? = nil
 
     var id: String { provider }
 
@@ -20,6 +23,12 @@ struct ProviderProblem: Codable, Hashable, Identifiable, Error {
     /// What to do, in plain words. Known failures get one short line; anything
     /// else is cut to its first sentence. The full text stays in the tooltip.
     var fix: String {
+        if missingMuseQuota == true {
+            guard let lastReadingAt else { return "Muse returned no quota. Retrying…" }
+            let time = lastReadingAt.formatted(date: .abbreviated, time: .shortened)
+            let status = quotaResetPassed == true ? "Quota out of date" : "Quota refresh failed"
+            return "\(status) · Last reading \(time) · Retrying…"
+        }
         let m = message.lowercased()
         let signedOut = ["refresh token was rejected", "credentials not found", "needs_auth",
                          "not signed in", "not logged in", "log in", "sign in again",
@@ -92,27 +101,32 @@ enum Muse {
         case .failure(let error):
             return .failure(ProviderProblem(provider: "Muse", message: error.localizedDescription))
         case .success(let output):
-            guard let report = try? JSONDecoder().decode(Report.self, from: output.out) else {
-                return .failure(ProviderProblem(provider: "Muse", message: "Could not read muse usage"))
-            }
-            guard let allowance = report.allowance, allowance.window != nil || allowance.weekly != nil else {
-                return .failure(ProviderProblem(provider: "Muse",
-                                                message: report.hint ?? report.reason ?? "not signed in"))
-            }
-            func metric(_ label: String, _ w: Report.Window?) -> ProviderUsage.Metric? {
-                guard let w else { return nil }
-                return .init(label: label, usedPercent: w.usedPercent, remainingPercent: max(0, 100 - w.usedPercent),
-                             remainingLabel: nil,
-                             resetsAt: w.resetsAtMs.map { Date(timeIntervalSince1970: $0 / 1000) })
-            }
-            let plan = allowance.tier.map {
-                $0.replacingOccurrences(of: "Muse Code ", with: "").replacingOccurrences(of: " Usage", with: "")
-            }
-            return .success(ProviderUsage(provider: "Muse", plan: plan, account: nil,
-                                          metrics: [metric("Window", allowance.window),
-                                                    metric("Weekly", allowance.weekly)].compactMap { $0 },
-                                          resetCredits: nil))
+            return decode(output.out)
         }
+    }
+
+    static func decode(_ data: Data) -> Result<ProviderUsage, ProviderProblem> {
+        guard let report = try? JSONDecoder().decode(Report.self, from: data) else {
+            return .failure(ProviderProblem(provider: "Muse", message: "Could not read muse usage"))
+        }
+        guard let allowance = report.allowance, allowance.window != nil || allowance.weekly != nil else {
+            return .failure(ProviderProblem(provider: "Muse",
+                                            message: report.hint ?? report.reason ?? "not signed in",
+                                            missingMuseQuota: report.reason == "server_sent_no_usage"))
+        }
+        func metric(_ label: String, _ w: Report.Window?) -> ProviderUsage.Metric? {
+            guard let w else { return nil }
+            return .init(label: label, usedPercent: w.usedPercent, remainingPercent: max(0, 100 - w.usedPercent),
+                         remainingLabel: nil,
+                         resetsAt: w.resetsAtMs.map { Date(timeIntervalSince1970: $0 / 1000) })
+        }
+        let plan = allowance.tier.map {
+            $0.replacingOccurrences(of: "Muse Code ", with: "").replacingOccurrences(of: " Usage", with: "")
+        }
+        return .success(ProviderUsage(provider: "Muse", plan: plan, account: nil,
+                                      metrics: [metric("Window", allowance.window),
+                                                metric("Weekly", allowance.weekly)].compactMap { $0 },
+                                      resetCredits: nil))
     }
 }
 

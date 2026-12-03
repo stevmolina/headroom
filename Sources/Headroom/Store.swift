@@ -182,7 +182,7 @@ final class UsageStore {
     }
 
     func refreshAll() {
-        refreshUsage()
+        refreshUsage(forceMuse: true)
         refreshActivity(forceWeekSessions: true)
     }
 
@@ -193,7 +193,7 @@ final class UsageStore {
 
     // MARK: - Refresh
 
-    func refreshUsage() {
+    func refreshUsage(forceMuse: Bool = false) {
         guard !isRefreshingUsage else { return }
         if tokscale == nil { resolveTokscale() }  // installed after launch
         guard let tokscale else { usageError = Tokscale.Failure.notFound.errorDescription; return }
@@ -201,7 +201,13 @@ final class UsageStore {
         Task {
             defer { isRefreshingUsage = false }
             do {
-                let askMuse = (museFetchedAt.map { Date().timeIntervalSince($0) } ?? .infinity) > 170
+                let museRetryInterval: TimeInterval
+                if case .failure(let problem) = museResult, problem.missingMuseQuota == true {
+                    museRetryInterval = 30
+                } else {
+                    museRetryInterval = 170
+                }
+                let askMuse = forceMuse || (museFetchedAt.map { Date().timeIntervalSince($0) } ?? .infinity) > museRetryInterval
                 let museTask: Task<Result<ProviderUsage, ProviderProblem>?, Never>? =
                     askMuse ? Task.detached { await Muse.read() } : nil
                 let askOpenCode = (opencodeFetchedAt.map { Date().timeIntervalSince($0) } ?? .infinity) > 170
@@ -249,21 +255,35 @@ final class UsageStore {
                 let succeeded = fresh
                 // One failed poll (a slow reply, a busy lock) should not make a
                 // provider vanish: keep its last cards for 15 minutes.
+                for index in found.indices where found[index].missingMuseQuota == true {
+                    let problem = found[index]
+                    if !fresh.contains(where: { $0.provider == problem.provider }),
+                       let kept = lastGood[problem.provider] {
+                        fresh += kept.cards
+                        found[index].lastReadingAt = kept.at
+                        found[index].quotaResetPassed = kept.cards.flatMap(\.metrics).contains {
+                            $0.resetsAt.map { $0 <= at } ?? false
+                        }
+                    }
+                }
                 for problem in found where !fresh.contains(where: { $0.provider == problem.provider }) {
                     if let kept = lastGood[problem.provider], at.timeIntervalSince(kept.at) < 15 * 60 {
                         fresh += kept.cards
                     }
                 }
-                found.removeAll { p in fresh.contains { $0.provider == p.provider } }
+                found.removeAll { p in p.missingMuseQuota != true && fresh.contains { $0.provider == p.provider } }
                 for provider in Set(succeeded.map(\.provider)) {
-                    lastGood[provider] = (succeeded.filter { $0.provider == provider }, at)
+                    let readingAt = provider == "Muse" ? museFetchedAt ?? at : at
+                    lastGood[provider] = (succeeded.filter { $0.provider == provider }, readingAt)
                 }
                 withAnimation(.smooth(duration: 0.6)) {
                     usage = fresh
                     problems = found
                     usageFetchedAt = at
                 }
-                history.record(fresh, at: at)
+                history.record(fresh.filter { card in
+                    !found.contains { $0.missingMuseQuota == true && $0.provider == card.provider }
+                }, at: at)
                 history.save()
                 usageError = nil
                 saveCache()
@@ -477,6 +497,7 @@ final class UsageStore {
     private struct Cache: Codable {
         var usage: [ProviderUsage]
         var usageFetchedAt: Date?
+        var museReadingAt: Date?
         var sessions: [SessionRow]
         var sessionsFetchedAt: Date?
         var week: [GraphDay]
@@ -488,7 +509,8 @@ final class UsageStore {
 
         init(usage: [ProviderUsage], usageFetchedAt: Date?, sessions: [SessionRow], sessionsFetchedAt: Date?,
              week: [GraphDay], weekFetchedAt: Date?, month: [GraphDay], monthFetchedAt: Date?,
-             weekSessions: [SessionRow], weekSessionsFetchedAt: Date?) {
+             weekSessions: [SessionRow], weekSessionsFetchedAt: Date?, museReadingAt: Date?) {
+            self.museReadingAt = museReadingAt
             self.usage = usage
             self.usageFetchedAt = usageFetchedAt
             self.sessions = sessions
@@ -504,6 +526,7 @@ final class UsageStore {
         init(from decoder: Decoder) throws {
             let container = try decoder.container(keyedBy: CodingKeys.self)
             usage = try container.decodeIfPresent([ProviderUsage].self, forKey: .usage) ?? []
+            museReadingAt = try container.decodeIfPresent(Date.self, forKey: .museReadingAt)
             usageFetchedAt = try container.decodeIfPresent(Date.self, forKey: .usageFetchedAt)
             sessions = try container.decodeIfPresent([SessionRow].self, forKey: .sessions) ?? []
             sessionsFetchedAt = try container.decodeIfPresent(Date.self, forKey: .sessionsFetchedAt)
@@ -522,7 +545,8 @@ final class UsageStore {
         let cache = Cache(usage: usage, usageFetchedAt: usageFetchedAt, sessions: sessionsSnapshot,
                           sessionsFetchedAt: sessionsFetchedAt, week: week, weekFetchedAt: weekFetchedAt,
                           month: month, monthFetchedAt: monthFetchedAt,
-                          weekSessions: weekSessions, weekSessionsFetchedAt: weekSessionsFetchedAt)
+                          weekSessions: weekSessions, weekSessionsFetchedAt: weekSessionsFetchedAt,
+                          museReadingAt: lastGood["Muse"]?.at)
         if let data = try? JSONEncoder().encode(cache) {
             try? data.write(to: Self.cacheURL, options: .atomic)
         }
@@ -537,7 +561,8 @@ final class UsageStore {
         // keeps the saved numbers instead of dropping the provider.
         if let at = cache.usageFetchedAt {
             for provider in Set(cache.usage.map(\.provider)) {
-                lastGood[provider] = (cache.usage.filter { $0.provider == provider }, at)
+                let readingAt = provider == "Muse" ? cache.museReadingAt ?? at : at
+                lastGood[provider] = (cache.usage.filter { $0.provider == provider }, readingAt)
             }
         }
         sessionsSnapshot = cache.sessions

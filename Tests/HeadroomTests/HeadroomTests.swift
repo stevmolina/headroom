@@ -2,6 +2,22 @@ import XCTest
 @testable import Headroom
 
 final class HeadroomTests: XCTestCase {
+    func testMuseMissingQuotaAndRecovery() throws {
+        let missing = #"{"allowance":null,"reason":"server_sent_no_usage"}"#
+        guard case .failure(var problem) = Muse.decode(Data(missing.utf8)) else {
+            return XCTFail("Expected a missing quota error")
+        }
+        XCTAssertEqual(problem.fix, "Muse returned no quota. Retrying…")
+        problem.lastReadingAt = Date()
+        problem.quotaResetPassed = true
+        XCTAssertTrue(problem.fix.contains("Quota out of date"))
+        XCTAssertTrue(problem.fix.contains("Last reading"))
+
+        let available = #"{"allowance":{"weekly":{"usedPercent":49}}}"#
+        let card = try Muse.decode(Data(available.utf8)).get()
+        XCTAssertEqual(card.metrics.first?.remainingPercent, 51)
+    }
+
     func testParsesTokscaleDates() {
         let a = parseISODate("2026-11-16T21:00:00.678508+00:00")
         let b = parseISODate("2026-11-21T22:51:03Z")
