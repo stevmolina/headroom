@@ -16,6 +16,21 @@ enum HeadroomMain {
     }
 }
 
+/// Which copy this is: the installed app or the "Headroom Dev" test
+/// bundle from `scripts/bundle.sh --no-install`. The Dev copy keeps its
+/// own defaults (automatic per bundle id), cache folder, menu bar slot
+/// and automation channel, so it never touches the installed app.
+enum AppFlavor {
+    static var isDev: Bool {
+        Bundle.main.bundleIdentifier?.hasSuffix(".dev") == true
+    }
+    /// The automation channel. The installed app keeps its documented name.
+    static var automationName: NSNotification.Name {
+        let id = Bundle.main.bundleIdentifier ?? "dev.stevmolina.headroom"
+        return NSNotification.Name(id + ".automation")
+    }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var status: StatusController?
 
@@ -58,14 +73,15 @@ final class StatusController: NSObject {
         self.store = store
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         super.init()
-        item.autosaveName = ProcessInfo.processInfo.environment["HEADROOM_AUTOMATION"] == "1"
-            ? "Headroom.StatusItem.Automation" : "Headroom.StatusItem"
+        item.autosaveName = (ProcessInfo.processInfo.environment["HEADROOM_AUTOMATION"] == "1"
+            ? "Headroom.StatusItem.Automation" : "Headroom.StatusItem")
+            + (AppFlavor.isDev ? ".Dev" : "")
         item.behavior = []
         if let button = item.button {
             button.target = self
             button.action = #selector(toggle)
             button.sendAction(on: [.leftMouseUp, .rightMouseUp])
-            button.setAccessibilityTitle("Headroom")
+            button.setAccessibilityTitle(AppFlavor.isDev ? "Headroom Dev" : "Headroom")
             button.imagePosition = .imageOnly
         }
         render()
@@ -74,7 +90,7 @@ final class StatusController: NSObject {
             // keyboard, e.g. for screenshots and recordings.
             DistributedNotificationCenter.default().addObserver(
                 self, selector: #selector(automation(_:)),
-                name: NSNotification.Name("dev.stevmolina.headroom.automation"), object: nil)
+                name: AppFlavor.automationName, object: nil)
         }
         NotificationCenter.default.addObserver(
             self, selector: #selector(contentHeightChanged(_:)),

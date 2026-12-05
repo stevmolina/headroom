@@ -579,7 +579,9 @@ final class UsageStore {
 enum AppPaths {
     static var support: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let dir = base.appendingPathComponent("Headroom", isDirectory: true)
+        // The Dev test bundle keeps its own cache and history.
+        let name = AppFlavor.isDev ? "Headroom Dev" : "Headroom"
+        let dir = base.appendingPathComponent(name, isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
