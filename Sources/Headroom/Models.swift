@@ -35,11 +35,14 @@ struct ProviderUsage: Codable, Hashable {
     var provider: String
     var plan: String?
     var account: Account?
+    /// The signed-in account's email, when tokscale reports one. Two cards
+    /// with the same provider and different emails are two accounts.
+    var email: String? = nil
     var metrics: [Metric]
     var resetCredits: ResetCredits?
 
     enum CodingKeys: String, CodingKey {
-        case provider, plan, account, metrics
+        case provider, plan, account, metrics, email
         case resetCredits = "reset_credits"
     }
 }

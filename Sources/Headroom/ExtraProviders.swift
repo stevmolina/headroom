@@ -7,19 +7,39 @@ struct ProviderProblem: Codable, Hashable, Identifiable, Error {
 
     var id: String { provider }
 
-    /// What to do, in plain words, for the failures we know.
+    /// The command that signs this provider in again.
+    private var loginCommand: String {
+        switch provider.lowercased() {
+        case "cursor": return "cursor-agent login"
+        case "opencode": return "opencode auth login"
+        default: return "\(provider.lowercased()) login"
+        }
+    }
+
+    /// What to do, in plain words. Known failures get one short line; anything
+    /// else is cut to its first sentence. The full text stays in the tooltip.
     var fix: String {
         let m = message.lowercased()
-        if m.contains("refresh token was rejected") || m.contains("credentials not found") {
-            return "Signed out. Run cursor-agent login in a terminal."
+        let signedOut = ["refresh token was rejected", "credentials not found", "needs_auth",
+                         "not signed in", "not logged in", "log in", "sign in again",
+                         "unauthorized", "http 401"]
+        if signedOut.contains(where: m.contains) { return "Signed out. Run \(loginCommand) in a terminal." }
+        if m.contains("403") || m.contains("forbidden") { return "Access denied. Your plan may not include usage data." }
+        if m.contains("no parseable usage") || m.contains("was not recognized") || m.contains("unrecognized") {
+            return "Its usage format changed. No reading for now."
         }
-        if m.contains("no parseable usage") { return "Its usage format changed. No reading for now." }
-        if m.contains("not signed in") || m.contains("not logged in") || m.contains("log in") {
-            let cmd = provider.lowercased() == "opencode" ? "opencode auth login" : "\(provider.lowercased()) login"
-            return "Signed out. Run \(cmd) in a terminal."
+        if m.contains("timed out") || m.contains("timeout") { return "Did not answer in time. Retrying." }
+        if m.contains("could not connect") || m.contains("offline") || m.contains("network") {
+            return "Could not reach it. Check your connection."
         }
-        if m.contains("timed out") { return "Did not answer in time. Retrying." }
-        return message
+        return Self.brief(message)
+    }
+
+    /// The first sentence of a message, at most 90 characters.
+    static func brief(_ text: String) -> String {
+        let first = text.split(whereSeparator: { ";.\n".contains($0) }).first.map(String.init) ?? text
+        let line = first.trimmingCharacters(in: .whitespaces)
+        return line.count > 90 ? line.prefix(89) + "…" : line
     }
 
     /// The `TOKSCALE_DIAGNOSTICS [...]` line tokscale prints on stderr when

@@ -4,7 +4,9 @@ import SwiftUI
 // Providers (a ring tile per provider, its limits next to today's spend),
 // Spend (a donut by model, spend by tool, the last 7 days) and Agents
 // (running now, then today's sessions by tool). Hovering shows details;
-// clicking a tile opens it; clicking a session opens its page.
+// clicking a tile opens it; clicking a session opens its page. Clicking a
+// By tool row filters Spend to that tool; its chevron jumps to the Agents
+// page filtered the same way.
 
 /// What the pointer rests on, shared so the dashboard can lift that row above
 /// its neighbours. Automation sets it too ("hover:limit:0:1", "hover:week:3").
@@ -48,15 +50,21 @@ struct DashProviders: View {
         .flatMap { v in ProvidersPage.allCases.first { $0.rawValue.lowercased() == v } } ?? .providers
     /// Screenshot helper: `HEADROOM_OPEN_TILE=1` opens the first tile.
     @State private var open: String? = ProcessInfo.processInfo.environment["HEADROOM_OPEN_TILE"] != nil ? "__first__" : nil
+    /// Day picked in the Spend week chart (start of day); nil shows today.
+    @State private var spendDay: Date?
+    /// Tool picked in Spend's "By tool" list (display name); nil shows all.
+    @State private var spendTool: String?
+    /// Tool filter carried to the Agents page by the jump; cleared there.
+    @State private var agentsTool: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            ProvidersBar(page: $page, today: store.today?.totals.cost)
+            ProvidersBar(page: $page, today: barTotal, label: barLabel)
             Group {
                 switch page {
                 case .providers: ProvidersPageView(appeared: appeared, onSelect: onSelect, open: $open)
-                case .spend: ProvidersSpend(appeared: appeared)
-                case .agents: ProvidersAgents(onSelect: onSelect)
+                case .spend: ProvidersSpend(appeared: appeared, selectedDay: $spendDay, tool: $spendTool, onAgentsJump: jumpToAgents)
+                case .agents: ProvidersAgents(onSelect: onSelect, toolFilter: agentsTool, onClearTool: clearAgentsTool)
                 }
             }
             .id(page)
@@ -69,10 +77,62 @@ struct DashProviders: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: .headroomPanelClosed)) { _ in
             ProvidersHover.shared.key = nil
+            spendDay = nil
+            spendTool = nil
+            agentsTool = nil
+        }
+        // Picking another day (week pick or "day:") refilters from scratch.
+        .onChange(of: spendDay) { _, _ in
+            if spendTool != nil { withAnimation(.smooth(duration: 0.25)) { spendTool = nil } }
         }
     }
 
-    /// Automation: "page:spend", "tile:1", "tile:none", "hover:week:3", "hover:none".
+    /// Cost shown at the right of the pill bar: the picked day on Spend, else today.
+    private var barTotal: Double? {
+        guard page == .spend, let spendDay, !Calendar.current.isDateInToday(spendDay) else {
+            return store.today?.totals.cost
+        }
+        return store.graphDay(on: spendDay)?.totals.cost ?? 0
+    }
+
+    private var barLabel: String {
+        guard page == .spend, let spendDay, !Calendar.current.isDateInToday(spendDay) else { return "today" }
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("EEE d")
+        return f.string(from: spendDay).lowercased()
+    }
+
+    /// The chevron on a filtered tool row: Agents, filtered to that tool.
+    private func jumpToAgents(_ tool: String) {
+        withAnimation(.smooth(duration: 0.25)) {
+            agentsTool = tool
+            page = .agents
+        }
+    }
+
+    /// The x on the Agents header: all tools again; Spend keeps its filter.
+    private func clearAgentsTool() {
+        withAnimation(.smooth(duration: 0.25)) { agentsTool = nil }
+    }
+
+    /// The Spend page's day on show, as clients: the picked one, else today.
+    private var spendDayClients: [GraphDay.ClientModel] {
+        if let spendDay { return store.graphDay(on: spendDay)?.clients ?? [] }
+        return store.today?.clients ?? []
+    }
+
+    /// The By tool rows for the shown day, shared by the automation index.
+    private var spendToolRows: [SpendTools.Row] { SpendTools.rows(spendDayClients) }
+
+    /// The agents jump is offered only for today, like the row's chevron.
+    private var spendShowsToday: Bool {
+        spendDay.map { Calendar.current.isDateInToday($0) } ?? true
+    }
+
+    /// Automation: "page:spend", "tile:1", "tile:none", "hover:week:3", "hover:none",
+    /// "day:3", "day:none", "tool:0" (filter Spend to By tool row 0; "tool:none"
+    /// clears), "toolagents:0" (pick By tool row 0 and jump to the Agents page
+    /// filtered to it, offered like the chevron while the shown day is today).
     private func command(_ c: String) {
         if c.hasPrefix("page:"), let p = ProvidersPage.allCases.first(where: { $0.rawValue.lowercased() == c.dropFirst(5) }) {
             withAnimation(.smooth(duration: 0.25)) { page = p }
@@ -85,6 +145,36 @@ struct DashProviders: View {
         } else if c.hasPrefix("hover:") {
             let arg = String(c.dropFirst(6))
             withAnimation(.easeOut(duration: 0.14)) { ProvidersHover.shared.forced = arg == "none" ? nil : arg }
+        } else if c.hasPrefix("day:") {
+            let arg = String(c.dropFirst(4))
+            let series = store.weekSeries
+            withAnimation(.smooth(duration: 0.25)) {
+                if let i = Int(arg), series.indices.contains(i) {
+                    let day = series[i].date
+                    spendDay = Calendar.current.isDateInToday(day) ? nil : day
+                } else {
+                    spendDay = nil
+                }
+            }
+        } else if c.hasPrefix("tool:") {
+            let arg = String(c.dropFirst(5))
+            let rows = spendToolRows
+            withAnimation(.smooth(duration: 0.25)) {
+                if let i = Int(arg), rows.indices.contains(i) {
+                    spendTool = rows[i].id
+                } else {
+                    spendTool = nil
+                }
+            }
+        } else if c.hasPrefix("toolagents:") {
+            let arg = String(c.dropFirst(11))
+            let rows = spendToolRows
+            guard let i = Int(arg), rows.indices.contains(i), spendShowsToday else { return }
+            withAnimation(.smooth(duration: 0.25)) {
+                spendTool = rows[i].id
+                agentsTool = rows[i].id
+                page = .agents
+            }
         }
     }
 }
@@ -94,6 +184,7 @@ struct DashProviders: View {
 fileprivate struct ProvidersBar: View {
     @Binding var page: ProvidersPage
     var today: Double?
+    var label: String = "today"
     @Namespace private var ns
 
     var body: some View {
@@ -125,7 +216,7 @@ fileprivate struct ProvidersBar: View {
                         .font(.system(size: 12, weight: .semibold))
                         .monospacedDigit()
                         .contentTransition(.numericText(value: today))
-                    Text("today").font(.system(size: 10.5)).foregroundStyle(.secondary)
+                    Text(label).font(.system(size: 10.5)).foregroundStyle(.secondary)
                 }
             }
         }
@@ -216,14 +307,14 @@ fileprivate struct ProvidersPageView: View {
         return rows
     }
 
-    /// Today's sessions for a tile. Antigravity counts on the Gemini group only.
+    /// Today's sessions for a tile. Sessions carry no account, so they stay
+    /// at provider level; Antigravity's are its Gemini/antigravity clients.
     private func sessions(for g: LimitGroup) -> [SessionRow] {
         let p = g.provider.lowercased()
-        let isGemini = (g.group ?? "").lowercased().contains("gemini")
         return store.sessions.filter { s in
             let c = s.client.lowercased()
             if p.contains("antigravity") {
-                return isGemini && (c.contains("gemini") || c.contains("antigravity"))
+                return c.contains("gemini") || c.contains("antigravity")
             }
             if p.contains("claude") { return c.contains("claude") }
             if p.contains("codex") { return c.contains("codex") }
@@ -240,7 +331,8 @@ fileprivate struct ProvidersPageView: View {
             .filter { $0.1.warning != nil && $0.1.remaining >= 0.5 }
             .min { ($0.1.warning ?? 0) < ($1.1.warning ?? 0) }
         guard let (g, r) = soon, let out = r.warning else { return nil }
-        return "\(g.provider) \(r.metric.lowercased()) runs out in \(Fmt.about(out)) at this pace."
+        let who = g.isMultiAccount ? (r.accountLabel.map(ProvidersTile.shortAccount) ?? g.provider) : g.provider
+        return "\(who) \(r.metric.lowercased()) runs out in \(Fmt.about(out)) at this pace."
     }
 }
 
@@ -266,17 +358,25 @@ fileprivate struct ProvidersTile: View {
         VStack(alignment: .leading, spacing: 10) {
             header
             if !expanded {
-                VStack(spacing: 4) {
+                VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(group.rows.enumerated()), id: \.element.id) { i, row in limitLine(row, i) }
+                    if group.isMultiAccount {
+                        Text("Lowest of \(group.accounts.count) \(group.accountsNoun) · tap for each one")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                            .padding(.top, 1)
+                    }
                 }
                 .zIndex((hover.forced ?? hover.key)?.hasPrefix("limit:\(index):") == true ? 1 : 0)
             }
+            Spacer(minLength: 0)
             Rectangle().fill(Theme.hairline).frame(height: 1)
             stats
             if expanded { detail.transition(.opacity) }
         }
         .padding(11)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(Color.primary.opacity(lit ? 0.07 : 0.045))
@@ -300,11 +400,21 @@ fileprivate struct ProvidersTile: View {
                 Text(group.provider)
                     .font(.system(size: expanded ? 14 : 12.5, weight: .semibold))
                     .lineLimit(1)
-                Text([group.group, group.plan].compactMap { $0 }.joined(separator: " · "))
+                Text(headerSubtitle)
                     .font(.system(size: 10))
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
-                if group.freeResets > 0 {
+                if group.isMultiAccount {
+                    Text("\(group.accounts.count) \(group.accountsNoun)")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(tint)
+                        .lineLimit(1)
+                        .fixedSize(horizontal: true, vertical: false)
+                        .padding(.horizontal, 6).padding(.vertical, 1.5)
+                        .background(Capsule().fill(tint.opacity(0.12)))
+                        .padding(.top, 2)
+                }
+                if !group.isMultiAccount, group.freeResets > 0 {
                     Text("\(group.freeResets) free reset\(group.freeResets == 1 ? "" : "s")")
                         .font(.system(size: 9.5, weight: .medium))
                         .foregroundStyle(.secondary)
@@ -324,6 +434,26 @@ fileprivate struct ProvidersTile: View {
                 .opacity(lit ? 1 : 0)
                 .padding(.top, 4)
         }
+        // Fixed height so the limit rows start at the same y in every tile,
+        // even when one header wraps or carries the free-reset pill.
+        .frame(height: expanded ? 64 : 52, alignment: .top)
+    }
+
+    /// Collapsed subtitle: the plan when accounts share one; with several
+    /// accounts and mixed plans, the account count carries the meaning.
+    private var headerSubtitle: String {
+        if group.isMultiAccount {
+            // Both plans live in the open tile; collapsed shows the first.
+            return group.plan ?? group.accounts.first?.plan ?? ""
+        }
+        return [group.accounts.first?.label, group.plan].compactMap { $0 }.joined(separator: " · ")
+    }
+
+    /// "steven@personal.example" → "steven (personal)", for one-line warnings.
+    static func shortAccount(_ label: String) -> String {
+        guard let at = label.firstIndex(of: "@") else { return label }
+        let domain = label[label.index(after: at)...].split(separator: ".").first.map(String.init) ?? ""
+        return domain.isEmpty ? String(label[..<at]) : "\(label[..<at]) (\(domain))"
     }
 
     private func limitLine(_ row: LimitRow, _ i: Int) -> some View {
@@ -381,25 +511,61 @@ fileprivate struct ProvidersTile: View {
 
     // MARK: Open tile
 
+    /// One account's heading inside the open tile: who it is, its plan, and
+    /// the tightest limit it has, so the two accounts read at a glance.
+    private func accountHeader(_ account: AccountGroup) -> some View {
+        HStack(spacing: 7) {
+            Circle().fill(tint.opacity(0.9)).frame(width: 7, height: 7)
+            Text(account.label ?? group.provider)
+                .font(.system(size: 12, weight: .semibold))
+                .lineLimit(1)
+            if let plan = account.plan, plan != group.plan || group.isMultiAccount {
+                Text(plan)
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 6).padding(.vertical, 1.5)
+                    .background(Capsule().fill(Color.primary.opacity(0.06)))
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            if account.freeResets > 0 {
+                Text("\(account.freeResets) free reset\(account.freeResets == 1 ? "" : "s")")
+                    .font(.system(size: 9.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+            Text("\(Fmt.percent(account.lowest)) left")
+                .font(.system(size: 10.5, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(Theme.text(for: Level(remaining: account.lowest)))
+        }
+    }
+
     private var detail: some View {
         VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 11) {
-                ForEach(group.rows) { row in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(alignment: .firstTextBaseline) {
-                            Text(row.metric).font(.system(size: 11.5, weight: .medium))
-                            Spacer()
-                            Text("\(Fmt.percent(row.remaining)) left")
-                                .font(.system(size: 11.5, weight: .semibold))
-                                .monospacedDigit()
-                                .foregroundStyle(Theme.text(for: Level(remaining: row.remaining)))
+            ForEach(Array(group.accounts.enumerated()), id: \.element.id) { accountIndex, account in
+                VStack(alignment: .leading, spacing: 11) {
+                    if group.isMultiAccount || account.label != nil { accountHeader(account) }
+                    ForEach(account.rows) { row in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(alignment: .firstTextBaseline) {
+                                Text(row.metric).font(.system(size: 11.5, weight: .medium))
+                                Spacer()
+                                Text("\(Fmt.percent(row.remaining)) left")
+                                    .font(.system(size: 11.5, weight: .semibold))
+                                    .monospacedDigit()
+                                    .foregroundStyle(Theme.text(for: Level(remaining: row.remaining)))
+                            }
+                            PaceBar(row: row, animateIn: appeared, provider: group.provider)
+                            Text(paceSentence(row, now: now))
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
-                        PaceBar(row: row, animateIn: appeared, provider: group.provider)
-                        Text(paceSentence(row, group: group, now: now))
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
                     }
+                }
+                if accountIndex < group.accounts.count - 1 {
+                    Rectangle().fill(Theme.hairline).frame(height: 1)
                 }
             }
             if !models.isEmpty {
@@ -470,7 +636,9 @@ fileprivate struct LimitTip: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .firstTextBaseline) {
-                Text("\(group.provider) · \(row.metric)").font(.system(size: 11, weight: .semibold))
+                Text([group.provider, row.accountLabel].compactMap { $0 }.joined(separator: " · ") + " · \(row.metric)")
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
                 Spacer(minLength: 8)
                 Text("\(Fmt.percent(row.remaining)) left")
                     .font(.system(size: 11, weight: .semibold))
@@ -478,7 +646,7 @@ fileprivate struct LimitTip: View {
                     .foregroundStyle(Theme.text(for: Level(remaining: row.remaining)))
             }
             PaceBar(row: row, animateIn: true, provider: group.provider)
-            Text(paceSentence(row, group: group, now: now))
+            Text(paceSentence(row, now: now))
                 .font(.system(size: 10.5))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -499,6 +667,36 @@ fileprivate struct LimitTip: View {
 
 // MARK: - Spend page
 
+/// Pure By-tool helpers, so the Spend list, its filter and the automation
+/// index all see the same rows.
+enum SpendTools {
+    struct Row: Equatable {
+        /// Display name, as Fmt.client renders the raw client.
+        var id: String
+        var cost: Double
+        var messages: Int
+    }
+
+    /// Cost and messages per tool for one day's clients, costliest first.
+    static func rows(_ clients: [GraphDay.ClientModel]) -> [Row] {
+        var by: [String: (Double, Int)] = [:]
+        for c in clients {
+            let key = Fmt.client(c.client)
+            by[key, default: (0, 0)].0 += c.cost
+            by[key, default: (0, 0)].1 += c.messages
+        }
+        return by.map { Row(id: $0.key, cost: $0.value.0, messages: $0.value.1) }
+            .filter { $0.cost > 0 }
+            .sorted { $0.cost != $1.cost ? $0.cost > $1.cost : $0.id < $1.id }
+    }
+
+    /// The clients behind one tool, by display name; nil keeps them all.
+    static func filtered(_ clients: [GraphDay.ClientModel], tool: String?) -> [GraphDay.ClientModel] {
+        guard let tool else { return clients }
+        return clients.filter { Fmt.client($0.client) == tool }
+    }
+}
+
 fileprivate struct ProvidersSlice: Identifiable {
     var id: String
     var name: String
@@ -509,10 +707,35 @@ fileprivate struct ProvidersSlice: Identifiable {
 fileprivate struct ProvidersSpend: View {
     @Environment(UsageStore.self) private var store
     var appeared: Bool
+    @Binding var selectedDay: Date?
+    /// Tool picked in the By tool list (display name); nil shows all tools.
+    @Binding var tool: String?
+    /// The chevron on the picked row: switch to Agents filtered to that tool.
+    var onAgentsJump: (String) -> Void
     private let hover = ProvidersHover.shared
 
+    /// The day on show: the picked one, or today when none is picked.
+    private var day: GraphDay? {
+        if let selectedDay { return store.graphDay(on: selectedDay) }
+        return store.today
+    }
+
+    private var isPickedPastDay: Bool {
+        selectedDay.map { !Calendar.current.isDateInToday($0) } ?? false
+    }
+
+    private static let pickedDayFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("EEEE d")
+        return f
+    }()
+
+    /// Donut and model list, from the clients the tool filter leaves.
     private var slices: [ProvidersSlice] {
-        guard let clients = store.today?.clients else { return [] }
+        slices(from: SpendTools.filtered(day?.clients ?? [], tool: tool))
+    }
+
+    private func slices(from clients: [GraphDay.ClientModel]) -> [ProvidersSlice] {
         var byModel: [String: Double] = [:]
         for c in clients { byModel[c.modelId, default: 0] += c.cost }
         let sorted = byModel.filter { $0.value > 0 }.sorted { $0.value > $1.value }
@@ -533,17 +756,9 @@ fileprivate struct ProvidersSpend: View {
         return out
     }
 
-    private var tools: [(id: String, cost: Double, messages: Int)] {
-        guard let clients = store.today?.clients else { return [] }
-        var by: [String: (Double, Int)] = [:]
-        for c in clients {
-            let key = Fmt.client(c.client)
-            by[key, default: (0, 0)].0 += c.cost
-            by[key, default: (0, 0)].1 += c.messages
-        }
-        return by.map { (id: $0.key, cost: $0.value.0, messages: $0.value.1) }
-            .filter { $0.cost > 0 }
-            .sorted { $0.cost > $1.cost }
+    /// The By tool list always shows every tool; picking one filters.
+    private var tools: [SpendTools.Row] {
+        SpendTools.rows(day?.clients ?? [])
     }
 
     private var hoveredSlice: Int? {
@@ -557,17 +772,41 @@ fileprivate struct ProvidersSpend: View {
         let focus = hoveredSlice.flatMap { slices.indices.contains($0) ? slices[$0] : nil }
         let tools = tools
         let toolMax = max(tools.first?.cost ?? 1, 0.01)
+        let picked = tool.flatMap { t in tools.first { $0.id == t } }
+        let centreCost = focus?.cost ?? (tool == nil ? day?.totals.cost ?? total : picked?.cost ?? total)
+        let centreSub = focus?.name
+            ?? (tool != nil ? "\(Fmt.count(picked?.messages ?? 0)) msgs" : Fmt.tokens(day?.totals.tokens ?? 0))
 
         VStack(alignment: .leading, spacing: 16) {
+            if isPickedPastDay, let selectedDay {
+                HStack(spacing: 6) {
+                    Image(systemName: "calendar").font(.system(size: 10.5))
+                    Text(Self.pickedDayFormat.string(from: selectedDay))
+                        .font(.system(size: 11.5, weight: .semibold))
+                    Text("· \(Fmt.money(day?.totals.cost ?? 0)) · \(Fmt.tokens(day?.totals.tokens ?? 0))")
+                        .font(.system(size: 11)).foregroundStyle(.secondary).monospacedDigit()
+                    Spacer(minLength: 4)
+                    Button {
+                        withAnimation(.smooth(duration: 0.25)) { self.selectedDay = nil }
+                    } label: {
+                        Text("Today")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Capsule().fill(Color.primary.opacity(0.08)))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
             HStack(alignment: .center, spacing: 18) {
                 ZStack {
                     ProvidersDonut(slices: slices, total: total, appeared: appeared, focus: hoveredSlice)
                     VStack(spacing: 1) {
-                        Text(Fmt.money(focus?.cost ?? store.today?.totals.cost ?? total))
+                        Text(Fmt.money(centreCost))
                             .font(.system(size: 24, weight: .semibold, design: .rounded))
                             .monospacedDigit()
                             .contentTransition(.numericText())
-                        Text(focus.map { $0.name } ?? Fmt.tokens(store.today?.totals.tokens ?? 0))
+                        Text(centreSub)
                             .font(.system(size: 10.5))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
@@ -580,7 +819,8 @@ fileprivate struct ProvidersSpend: View {
 
                 VStack(alignment: .leading, spacing: 4) {
                     if slices.isEmpty {
-                        Text("No spend yet today").font(.system(size: 11.5)).foregroundStyle(.secondary)
+                        Text(isPickedPastDay ? "No spend that day" : "No spend yet today")
+                            .font(.system(size: 11.5)).foregroundStyle(.secondary)
                     }
                     ForEach(Array(slices.enumerated()), id: \.element.id) { i, s in
                         let key = "slice:\(i)"
@@ -607,37 +847,100 @@ fileprivate struct ProvidersSpend: View {
 
             if !tools.isEmpty {
                 VStack(alignment: .leading, spacing: 7) {
-                    SectionHeader(title: "By tool", trailing: nil)
+                    toolHeader
                     ForEach(Array(tools.enumerated()), id: \.element.id) { i, t in
-                        let key = "tool:\(i)"
-                        let on = hover.isOn(key)
-                        HStack(spacing: 8) {
-                            ProviderMark(provider: t.id, size: 13)
-                                .frame(width: 16)
-                            Text(t.id).font(.system(size: 11.5)).lineLimit(1).frame(width: 92, alignment: .leading)
-                            GeometryReader { geo in
-                                Capsule().fill(ProviderPalette.color(for: t.id).opacity(0.16))
-                                    .overlay(alignment: .leading) {
-                                        Capsule().fill(ProviderPalette.color(for: t.id).opacity(on ? 1 : 0.85))
-                                            .frame(width: geo.size.width * (appeared ? t.cost / toolMax : 0))
-                                            .animation(.smooth(duration: 0.7).delay(0.04 * Double(i)), value: appeared)
-                                    }
-                            }
-                            .frame(height: 5)
-                            Text(on ? "\(Fmt.count(t.messages)) msgs" : Fmt.money(t.cost))
-                                .font(.system(size: 11.5, weight: .medium)).monospacedDigit()
-                                .foregroundStyle(on ? .secondary : .primary)
-                                .frame(minWidth: 52, alignment: .trailing)
-                        }
-                        .padding(.vertical, 2)
-                        .contentShape(Rectangle())
-                        .onHover { h in h ? hover.enter(key, delay: 0) : hover.leave(key) }
+                        toolRow(t, index: i, max: toolMax)
                     }
                 }
             }
 
-            ProvidersWeek(series: store.weekSeries, appeared: appeared)
+            ProvidersWeek(series: store.weekSeries, appeared: appeared, selectedDay: $selectedDay)
         }
+        .animation(.smooth(duration: 0.25), value: selectedDay)
+        .animation(.smooth(duration: 0.25), value: tool)
+    }
+
+    /// Section header, plus the clear chip once a tool is picked.
+    private var toolHeader: some View {
+        HStack(spacing: 6) {
+            Text("BY TOOL")
+                .font(.system(size: 10, weight: .semibold))
+                .tracking(0.7)
+                .foregroundStyle(.secondary)
+            Spacer(minLength: 4)
+            if let tool {
+                Button {
+                    withAnimation(.smooth(duration: 0.25)) { self.tool = nil }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(tool).lineLimit(1)
+                        Image(systemName: "xmark").font(.system(size: 8, weight: .semibold))
+                    }
+                    .font(.system(size: 10, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Capsule().fill(Color.primary.opacity(0.08)))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear tool filter")
+            }
+        }
+    }
+
+    /// One By tool row: a click toggles the filter; the picked row also
+    /// offers the jump to Agents, but only while the shown day is today.
+    private func toolRow(_ t: SpendTools.Row, index i: Int, max toolMax: Double) -> some View {
+        let key = "tool:\(i)"
+        let on = hover.isOn(key)
+        let selected = tool == t.id
+        let dim = tool != nil && !selected
+        return HStack(spacing: 8) {
+            Button {
+                withAnimation(.smooth(duration: 0.25)) { tool = selected ? nil : t.id }
+            } label: {
+                HStack(spacing: 8) {
+                    ProviderMark(provider: t.id, size: 13)
+                        .frame(width: 16)
+                    Text(t.id).font(.system(size: 11.5)).lineLimit(1).frame(width: 92, alignment: .leading)
+                    GeometryReader { geo in
+                        Capsule().fill(ProviderPalette.color(for: t.id).opacity(0.16))
+                            .overlay(alignment: .leading) {
+                                Capsule().fill(ProviderPalette.color(for: t.id).opacity(on || selected ? 1 : 0.85))
+                                    .frame(width: geo.size.width * (appeared ? t.cost / toolMax : 0))
+                                    .animation(.smooth(duration: 0.7).delay(0.04 * Double(i)), value: appeared)
+                            }
+                    }
+                    .frame(height: 5)
+                    Text(on ? "\(Fmt.count(t.messages)) msgs" : Fmt.money(t.cost))
+                        .font(.system(size: 11.5, weight: .medium)).monospacedDigit()
+                        .foregroundStyle(on ? .secondary : .primary)
+                        .frame(minWidth: 52, alignment: .trailing)
+                }
+                .padding(.vertical, 2)
+                .opacity(dim ? 0.4 : 1)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(t.id), \(Fmt.money(t.cost))")
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .onHover { h in h ? hover.enter(key, delay: 0) : hover.leave(key) }
+
+            if selected, !isPickedPastDay {
+                Button {
+                    onAgentsJump(t.id)
+                } label: {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 14, height: 16)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Show \(t.id) agent sessions")
+            }
+        }
+        .animation(.smooth(duration: 0.25), value: tool)
     }
 }
 
@@ -699,11 +1002,30 @@ fileprivate struct ProvidersDonut: View {
     }
 }
 
-/// The last 7 days. Hovering a day shows its spend in the header.
+/// The last 7 days. Hovering a day shows its spend in the header;
+/// clicking one loads that day into the Spend stats above.
 fileprivate struct ProvidersWeek: View {
     var series: [(date: Date, cost: Double)]
     var appeared: Bool
+    @Binding var selectedDay: Date?
     private let hover = ProvidersHover.shared
+
+    private var selected: Int? {
+        guard let selectedDay else { return nil }
+        return series.firstIndex { Calendar.current.isDate($0.date, inSameDayAs: selectedDay) }
+    }
+
+    private func pick(_ day: Date) {
+        withAnimation(.smooth(duration: 0.25)) {
+            if Calendar.current.isDateInToday(day) {
+                selectedDay = nil
+            } else if let current = selectedDay, Calendar.current.isDate(current, inSameDayAs: day) {
+                selectedDay = nil
+            } else {
+                selectedDay = day
+            }
+        }
+    }
 
     private static let short: DateFormatter = {
         let f = DateFormatter()
@@ -725,6 +1047,8 @@ fileprivate struct ProvidersWeek: View {
         let maxCost = max(series.map(\.cost).max() ?? 1, 0.01)
         let total = series.reduce(0) { $0 + $1.cost }
         let h = hovered.flatMap { series.indices.contains($0) ? $0 : nil }
+        let sel = selected
+        let headerIndex = h ?? sel
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .firstTextBaseline) {
                 Text("LAST 7 DAYS")
@@ -732,10 +1056,10 @@ fileprivate struct ProvidersWeek: View {
                     .tracking(0.7)
                     .foregroundStyle(.secondary)
                 Spacer()
-                if let h {
-                    Text("\(Self.long.string(from: series[h].date)) · ")
+                if let headerIndex {
+                    Text("\(Self.long.string(from: series[headerIndex].date)) · ")
                         .font(.system(size: 10.5)).foregroundStyle(.secondary)
-                    + Text(Fmt.money(series[h].cost))
+                    + Text(Fmt.money(series[headerIndex].cost))
                         .font(.system(size: 10.5, weight: .semibold)).foregroundStyle(.primary)
                 } else {
                     Text("\(Fmt.money(total)) · avg \(Fmt.money(total / Double(max(series.count, 1))))")
@@ -747,21 +1071,34 @@ fileprivate struct ProvidersWeek: View {
                 ForEach(Array(series.enumerated()), id: \.offset) { i, day in
                     let isToday = i == series.count - 1
                     let on = h == i
-                    VStack(spacing: 5) {
-                        ZStack(alignment: .bottom) {
-                            RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                .fill(ProviderPalette.accent.opacity(on ? 0.2 : 0.1))
-                            RoundedRectangle(cornerRadius: 3, style: .continuous)
-                                .fill(ProviderPalette.accent.opacity(on ? 1 : isToday ? 0.88 : 0.42))
-                                .frame(height: max(2, 46 * CGFloat(appeared ? day.cost / maxCost : 0)))
+                    let picked = sel == i
+                    Button { pick(day.date) } label: {
+                        VStack(spacing: 5) {
+                            ZStack(alignment: .bottom) {
+                                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                    .fill(ProviderPalette.accent.opacity(on || picked ? 0.2 : 0.1))
+                                RoundedRectangle(cornerRadius: 3, style: .continuous)
+                                    .fill(ProviderPalette.accent.opacity(on || picked ? 1 : isToday ? 0.88 : 0.42))
+                                    .frame(height: max(2, 46 * CGFloat(appeared ? day.cost / maxCost : 0)))
+                            }
+                            .frame(width: 22, height: 46)
+                            .overlay {
+                                if picked {
+                                    RoundedRectangle(cornerRadius: 4, style: .continuous)
+                                        .strokeBorder(ProviderPalette.accent, lineWidth: 1.5)
+                                        .frame(width: 26, height: 50)
+                                }
+                            }
+                            Text(Self.short.string(from: day.date))
+                                .font(.system(size: 9, weight: isToday || on || picked ? .semibold : .regular))
+                                .foregroundStyle(.secondary)
                         }
-                        .frame(width: 22, height: 46)
-                        Text(Self.short.string(from: day.date))
-                            .font(.system(size: 9, weight: isToday || on ? .semibold : .regular))
-                            .foregroundStyle(on || isToday ? .secondary : .secondary)
+                        .frame(maxWidth: .infinity)
+                        .contentShape(Rectangle())
                     }
-                    .frame(maxWidth: .infinity)
-                    .contentShape(Rectangle())
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("\(Self.long.string(from: day.date)), \(Fmt.money(day.cost))")
+                    .accessibilityAddTraits(picked ? [.isButton, .isSelected] : .isButton)
                     .onHover { inside in inside ? hover.enter("week:\(i)", delay: 0) : hover.leave("week:\(i)") }
                 }
             }
@@ -777,6 +1114,9 @@ fileprivate struct ProvidersWeek: View {
 fileprivate struct ProvidersAgents: View {
     @Environment(UsageStore.self) private var store
     var onSelect: (SessionRow) -> Void
+    /// Tool filter jumped from Spend (display name); nil shows every tool.
+    var toolFilter: String?
+    var onClearTool: () -> Void
 
     private struct ToolGroup: Identifiable {
         var id: String
@@ -787,18 +1127,44 @@ fileprivate struct ProvidersAgents: View {
 
     var body: some View {
         let sessions = store.sessions
-        let live = store.liveSessions
-        let liveIDs = Set(live.map(\.id))
-        let groups: [ToolGroup] = Dictionary(grouping: sessions.filter { !liveIDs.contains($0.id) }, by: \.client)
+        let liveAll = store.liveSessions
+        // The filter speaks display names, so "antigravity-cli" sessions land
+        // in the same Antigravity group the Spend row shows.
+        let live = toolFilter.map { f in liveAll.filter { Fmt.client($0.client) == f } } ?? liveAll
+        let liveIDs = Set(liveAll.map(\.id))
+        let allGroups: [ToolGroup] = Dictionary(grouping: sessions.filter { !liveIDs.contains($0.id) }, by: \.client)
             .map { k, v in
                 ToolGroup(id: k, name: Fmt.client(k), total: v.reduce(0) { $0 + $1.cost },
                           rows: v.sorted { $0.cost > $1.cost })
             }
             .sorted { $0.total > $1.total }
+        let groups = toolFilter.map { f in allGroups.filter { $0.name == f } } ?? allGroups
 
         VStack(alignment: .leading, spacing: 16) {
-            if sessions.isEmpty {
+            if let f = toolFilter {
+                HStack(spacing: 7) {
+                    ProviderMark(provider: f, size: 13)
+                    Text(f).font(.system(size: 12, weight: .semibold))
+                    Spacer(minLength: 4)
+                    Button(action: onClearTool) {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundStyle(.secondary)
+                            .padding(5)
+                            .background(Capsule().fill(Color.primary.opacity(0.08)))
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear tool filter")
+                }
+            }
+            if sessions.isEmpty, toolFilter == nil {
                 Text("No agent sessions yet today")
+                    .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if let f = toolFilter, groups.isEmpty, live.isEmpty {
+                Text("No \(f) agent sessions yet today")
                     .font(.system(size: 11.5)).foregroundStyle(.secondary)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }

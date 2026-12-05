@@ -104,10 +104,10 @@ struct ProviderRings: View {
 }
 
 /// One plain sentence about a limit: used up, running out, fast, or fine.
-func paceSentence(_ row: LimitRow, group: LimitGroup, now: Date) -> String {
+func paceSentence(_ row: LimitRow, now: Date) -> String {
     let reset = row.resetsAt.map { Fmt.resetPhrase($0, now: now) } ?? "later"
     if row.remaining < 0.5 {
-        let free = group.freeResets > 0 ? " You have \(group.freeResets) free reset\(group.freeResets == 1 ? "" : "s")." : ""
+        let free = row.freeResets > 0 ? " You have \(row.freeResets) free reset\(row.freeResets == 1 ? "" : "s")." : ""
         return "Used up. Back \(reset).\(free)"
     }
     if let out = row.warning {

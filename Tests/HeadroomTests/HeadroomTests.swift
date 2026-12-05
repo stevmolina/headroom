@@ -82,6 +82,16 @@ final class HeadroomTests: XCTestCase {
         XCTAssertEqual(problems.first?.fix, "Signed out. Run cursor-agent login in a terminal.")
     }
 
+    func testProblemAdviceIsShortAndPlain() {
+        let grok = "Grok usage unavailable: Grok credential #1 failed: Grok usage unavailable: Grok credits request failed: NEEDS_AUTH; Grok billing response was not recognized; Grok subscriptions request failed (HTTP 403 Forbidden)"
+        XCTAssertEqual(ProviderProblem(provider: "Grok", message: grok).fix, "Signed out. Run grok login in a terminal.")
+        XCTAssertEqual(ProviderProblem(provider: "Copilot", message: "Copilot returned 403 Forbidden").fix,
+                       "Access denied. Your plan may not include usage data.")
+        let odd = ProviderProblem(provider: "Zed", message: "Something odd happened. More detail follows here.").fix
+        XCTAssertEqual(odd, "Something odd happened")
+        XCTAssertLessThanOrEqual(ProviderProblem.brief(String(repeating: "x", count: 300)).count, 90)
+    }
+
     func testPercentMatchesTokscaleRounding() {
         XCTAssertEqual(Fmt.percent(47.85885), "48%")
         XCTAssertEqual(Fmt.percent(1.3384), "1%")
@@ -186,6 +196,79 @@ final class HeadroomTests: XCTestCase {
         XCTAssertEqual(card.metrics.first?.resetsAt, Date(timeIntervalSince1970: 1796164830))
         XCTAssertEqual(ProviderLogos.key(for: "OpenCode"), "opencode")
         XCTAssertEqual(ProviderPalette.key(for: "glm-5.3"), "opencode")
+    }
+
+    @MainActor func testGraphDayPicksThePickedDay() throws {
+        let json = """
+        {"contributions":[
+          {"date":"2026-11-29","totals":{"tokens":100,"cost":3.5,"messages":4},
+           "clients":[{"client":"claude","modelId":"claude-opus-5-5","cost":3.5,"messages":4}]},
+          {"date":"2026-11-30","totals":{"tokens":200,"cost":485.5,"messages":9},
+           "clients":[{"client":"codex","modelId":"gpt-6.1-sol","cost":485.5,"messages":9}]}
+        ]}
+        """
+        let week = try Tokscale.decoder.decode(GraphReport.self, from: Data(json.utf8)).contributions
+        // Day lookup must use the same yyyy-MM-dd key tokscale writes.
+        let picked = UsageStore.dayFormatter.date(from: "2026-11-30")!
+        XCTAssertEqual(UsageStore.graphDay(in: week, on: picked)?.totals.cost, 485.5)
+        XCTAssertEqual(UsageStore.graphDay(in: week, on: picked)?.clients.first?.modelId, "gpt-6.1-sol")
+        XCTAssertNil(UsageStore.graphDay(in: week, on: UsageStore.dayFormatter.date(from: "2026-11-28")!))
+    }
+
+    func testSpendToolRowsAndFilter() {
+        let day: [GraphDay.ClientModel] = [
+            .init(client: "claude", modelId: "claude-opus-5-5", cost: 3.0, messages: 100),
+            .init(client: "claude", modelId: "claude-sonnet-5-5", cost: 1.0, messages: 43),
+            .init(client: "antigravity-cli", modelId: "gemini-3-pro", cost: 2.0, messages: 50),
+            .init(client: "codex", modelId: "gpt-6.1-sol", cost: 0, messages: 5),
+        ]
+        // One row per display name, cost and messages summed, zero-cost rows out.
+        XCTAssertEqual(SpendTools.rows(day), [
+            .init(id: "Claude Code", cost: 4.0, messages: 143),
+            .init(id: "Antigravity", cost: 2.0, messages: 50),
+        ])
+        // The filter speaks display names: one tool's clients only.
+        XCTAssertEqual(SpendTools.filtered(day, tool: "Claude Code").map(\.modelId),
+                       ["claude-opus-5-5", "claude-sonnet-5-5"])
+        XCTAssertEqual(SpendTools.filtered(day, tool: nil).count, 4)
+        XCTAssertTrue(SpendTools.filtered(day, tool: "Nothing here").isEmpty)
+    }
+
+    func testTwoClaudeAccountsGroupIntoOneProvider() throws {
+        let json = """
+        [{"provider":"Claude","plan":"Team 5x","email":"steven@work.example",
+          "metrics":[{"label":"Session","used_percent":4,"remaining_percent":96,"remaining_label":null,"resets_at":null},
+                     {"label":"Weekly","used_percent":68,"remaining_percent":32,"remaining_label":null,"resets_at":null}]},
+         {"provider":"Claude","plan":"Max 20x","email":"steven@personal.example",
+          "metrics":[{"label":"Session","used_percent":59,"remaining_percent":41,"remaining_label":null,"resets_at":null},
+                     {"label":"Weekly","used_percent":22,"remaining_percent":78,"remaining_label":null,"resets_at":null}]},
+         {"provider":"Codex","plan":"Plus","email":"steven@personal.example",
+          "metrics":[{"label":"5h","used_percent":10,"remaining_percent":90,"remaining_label":null,"resets_at":null}]}]
+        """
+        let cards = try Tokscale.decoder.decode([ProviderUsage].self, from: Data(json.utf8))
+        XCTAssertEqual(cards.map(\.email), ["steven@work.example", "steven@personal.example", "steven@personal.example"])
+
+        let grouped = ProviderGrouping.byProvider(cards)
+        XCTAssertEqual(grouped.map(\.provider), ["Claude", "Codex"])
+        XCTAssertEqual(grouped[0].cards.count, 2)
+        XCTAssertEqual(ProviderGrouping.accountLabel(for: cards[0]), "steven@work.example")
+
+        // Collapsed summary: least left per limit, across both accounts.
+        let accounts = grouped[0].cards.map { card in
+            AccountGroup(id: card.email!, label: ProviderGrouping.accountLabel(for: card), plan: card.plan,
+                         rows: card.metrics.map {
+                             LimitRow(id: $0.label, metric: $0.label, remaining: $0.remainingPercent,
+                                      used: $0.usedPercent, resetsAt: nil, rawLabel: $0.label,
+                                      accountLabel: card.email)
+                         })
+        }
+        let group = LimitGroup(id: "claude", provider: "Claude", accounts: accounts,
+                               rows: LimitGroup.summaryRows(accounts))
+        XCTAssertTrue(group.isMultiAccount)
+        XCTAssertEqual(group.rows.map(\.remaining), [41, 32])
+        XCTAssertEqual(group.rows.map(\.accountLabel), ["steven@personal.example", "steven@work.example"])
+        XCTAssertNil(group.plan)
+        XCTAssertEqual(group.accounts.map(\.lowest), [32, 41])
     }
 
     func testOpenCodeHandlesMissingPlanAndSignOut() {

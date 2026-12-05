@@ -14,6 +14,10 @@ struct LimitRow: Identifiable, Hashable {
     var pace: Double?
     /// Raw label from tokscale ("5h", "Session", "Weekly"), for the window length.
     var rawLabel: String = ""
+    /// Which account this row belongs to, when the provider has more than one.
+    var accountLabel: String? = nil
+    /// Free resets on the account this row belongs to.
+    var freeResets: Int = 0
 
     /// The run-out time worth a warning: within a day, or once the limit is low.
     /// "Runs out in 4d" on a healthy weekly limit is noise.
@@ -26,22 +30,76 @@ struct LimitRow: Identifiable, Hashable {
     var behindPace: Bool { pace.map { remaining < $0 - 2 } ?? false }
 }
 
-/// A provider block in the Limits section.
+/// One account (or one Antigravity quota group) under a provider.
+struct AccountGroup: Identifiable, Hashable {
+    var id: String
+    /// Email when tokscale reports one, else the quota-group label or id.
+    var label: String?
+    var plan: String?
+    var rows: [LimitRow]
+    var freeResets: Int = 0
+    /// Antigravity's cards are quota groups, not signed-in accounts.
+    var isQuotaGroup: Bool = false
+
+    var lowest: Double { rows.map(\.remaining).min() ?? 100 }
+}
+
+/// One tile per provider, however many accounts it has. `rows` is the
+/// summary shown collapsed: for each limit, the account with least left.
 struct LimitGroup: Identifiable, Hashable {
     var id: String
     var provider: String
-    var group: String?
-    var plan: String?
+    var accounts: [AccountGroup]
     var rows: [LimitRow]
-    /// Free full resets the provider has granted (Codex), when any.
-    var freeResets: Int = 0
 
-    var title: String {
-        guard let group else { return provider }
-        return "\(provider) · \(group)"
+    var title: String { provider }
+    var isMultiAccount: Bool { accounts.count > 1 }
+    /// "accounts" for signed-in accounts, "groups" for quota groups.
+    var accountsNoun: String { accounts.allSatisfy(\.isQuotaGroup) ? "groups" : "accounts" }
+    /// The plan when every account shares one, else nil (each shows its own).
+    var plan: String? {
+        let plans = Set(accounts.compactMap(\.plan))
+        return plans.count == 1 ? plans.first : nil
+    }
+    var freeResets: Int { accounts.reduce(0) { $0 + $1.freeResets } }
+    var lowest: Double { rows.map(\.remaining).min() ?? 100 }
+
+    /// For each limit, in first-seen order, the row with the least left.
+    static func summaryRows(_ accounts: [AccountGroup]) -> [LimitRow] {
+        var order: [String] = []
+        var worst: [String: LimitRow] = [:]
+        for account in accounts {
+            for row in account.rows {
+                let key = row.rawLabel.lowercased()
+                if worst[key] == nil { order.append(key); worst[key] = row }
+                else if row.remaining < worst[key]!.remaining { worst[key] = row }
+            }
+        }
+        return order.compactMap { worst[$0] }
+    }
+}
+
+/// Cards grouped by provider, first-seen order kept. Pure, so it is testable.
+enum ProviderGrouping {
+    static func byProvider(_ cards: [ProviderUsage]) -> [(provider: String, cards: [ProviderUsage])] {
+        var order: [String] = []
+        var by: [String: [ProviderUsage]] = [:]
+        var display: [String: String] = [:]
+        for card in cards {
+            let key = card.provider.lowercased()
+            if by[key] == nil { order.append(key); display[key] = card.provider }
+            by[key, default: []].append(card)
+        }
+        return order.map { (provider: display[$0]!, cards: by[$0]!) }
     }
 
-    var lowest: Double { rows.map(\.remaining).min() ?? 100 }
+    /// Who a card belongs to: email first, then quota-group label or id.
+    static func accountLabel(for card: ProviderUsage) -> String? {
+        if let email = card.email, !email.isEmpty { return email }
+        if let label = card.account?.label, !label.isEmpty { return label }
+        if let id = card.account?.id, !id.isEmpty { return id }
+        return nil
+    }
 }
 
 enum Level {
@@ -168,7 +226,14 @@ final class UsageStore {
                 let askOpenCode = (opencodeFetchedAt.map { Date().timeIntervalSince($0) } ?? .infinity) > 170
                 let opencodeTask: Task<Result<ProviderUsage, ProviderProblem>?, Never>? =
                     askOpenCode ? Task.detached { await OpenCode.read() } : nil
-                let reading = try await tokscale.usage()
+                // Muse and OpenCode have their own CLIs. A slow or failed tokscale
+                // must not drop their readings, so tokscale failing is not fatal here.
+                var tokscaleFailure: Error?
+                let reading: (cards: [ProviderUsage], problems: [ProviderProblem])
+                do { reading = try await tokscale.usage() } catch {
+                    tokscaleFailure = error
+                    reading = ([], [])
+                }
                 if let museTask {
                     museResult = await museTask.value
                     museFetchedAt = Date()
@@ -179,6 +244,12 @@ final class UsageStore {
                 }
                 var fresh = reading.cards
                 var found = reading.problems
+                if let tokscaleFailure {
+                    usageError = tokscaleFailure.localizedDescription
+                    // Keep tokscale's providers as they were; only Muse and OpenCode are new.
+                    let have = Set(fresh.map(\.provider))
+                    fresh += usage.filter { !have.contains($0.provider) }
+                }
                 for extra in [museResult, opencodeResult] {
                     switch extra {
                     case .success(let card): fresh.append(card)
@@ -206,10 +277,8 @@ final class UsageStore {
                 }
                 history.record(fresh, at: at)
                 history.save()
-                usageError = nil
+                if tokscaleFailure == nil { usageError = nil }
                 saveCache()
-            } catch {
-                usageError = error.localizedDescription
             }
         }
     }
@@ -244,24 +313,36 @@ final class UsageStore {
     // MARK: - Derived: limits
 
     var limitGroups: [LimitGroup] {
-        usage.map { card in
-            let group = card.account?.label
-            let id = card.provider + (group.map { "/" + $0 } ?? "")
-            let rows = card.metrics.map { m -> LimitRow in
-                let rowId = id + "#" + m.label
-                return LimitRow(
-                    id: rowId,
-                    metric: displayMetric(m.label),
-                    remaining: m.remainingPercent,
-                    used: m.usedPercent,
-                    resetsAt: m.resetsAt,
-                    runsOutIn: forecast(rowId: rowId, metric: m),
-                    pace: Burn.pace(label: m.label, resetsAt: m.resetsAt, now: now),
-                    rawLabel: m.label
-                )
+        ProviderGrouping.byProvider(usage).map { entry in
+            let rawLabels = entry.cards.map { ProviderGrouping.accountLabel(for: $0) }
+            let accounts = entry.cards.enumerated().map { index, card -> AccountGroup in
+                // Two accounts with no reported name still need told apart.
+                var label = rawLabels[index]
+                if entry.cards.count > 1, label == nil || rawLabels.filter({ $0 == label }).count > 1 {
+                    label = label.map { "\($0) · \(index + 1)" } ?? "Account \(index + 1)"
+                }
+                let id = entry.provider.lowercased() + "/" + (card.account?.id ?? card.email ?? label ?? "\(index)")
+                let resets = card.resetCredits?.availableCount ?? 0
+                let rows = card.metrics.map { m -> LimitRow in
+                    let rowId = id + "#" + m.label
+                    return LimitRow(
+                        id: rowId,
+                        metric: displayMetric(m.label),
+                        remaining: m.remainingPercent,
+                        used: m.usedPercent,
+                        resetsAt: m.resetsAt,
+                        runsOutIn: forecast(rowId: rowId, metric: m),
+                        pace: Burn.pace(label: m.label, resetsAt: m.resetsAt, now: now),
+                        rawLabel: m.label,
+                        accountLabel: label,
+                        freeResets: resets
+                    )
+                }
+                return AccountGroup(id: id, label: label, plan: card.plan, rows: rows, freeResets: resets,
+                                    isQuotaGroup: card.email == nil && card.account?.label != nil)
             }
-            return LimitGroup(id: id, provider: card.provider, group: group, plan: card.plan, rows: rows,
-                              freeResets: card.resetCredits?.availableCount ?? 0)
+            return LimitGroup(id: entry.provider.lowercased(), provider: entry.provider,
+                              accounts: accounts, rows: LimitGroup.summaryRows(accounts))
         }
     }
 
@@ -311,6 +392,14 @@ final class UsageStore {
 
     var today: GraphDay? {
         let key = Self.dayFormatter.string(from: now)
+        return week.first { $0.date == key }
+    }
+
+    /// The graph entry for one calendar day, when tokscale reported any spend.
+    func graphDay(on date: Date) -> GraphDay? { Self.graphDay(in: week, on: date) }
+
+    static func graphDay(in week: [GraphDay], on date: Date) -> GraphDay? {
+        let key = dayFormatter.string(from: date)
         return week.first { $0.date == key }
     }
 

@@ -101,6 +101,15 @@ struct Tokscale: Sendable {
     /// when the process ignores SIGTERM or a grandchild keeps a pipe open.
     static func runBlocking(_ executable: URL, _ args: [String], timeout: TimeInterval,
                             extraEnv: [String: String] = [:]) -> Result<(out: Data, err: Data), Error> {
+        let started = Date()
+        let result = runBlockingCore(executable, args, timeout: timeout, extraEnv: extraEnv)
+        ProviderLog.write(tool: executable.lastPathComponent, args: args,
+                          seconds: Date().timeIntervalSince(started), result: result)
+        return result
+    }
+
+    private static func runBlockingCore(_ executable: URL, _ args: [String], timeout: TimeInterval,
+                                        extraEnv: [String: String]) -> Result<(out: Data, err: Data), Error> {
         let command = args.first ?? ""
         let process = Process()
         process.executableURL = executable
@@ -212,4 +221,44 @@ func parseISODate(_ raw: String) -> Date? {
     if let base = f.date(from: s) { return base.addingTimeInterval(fraction) }
     if let base = f.date(from: s + "Z") { return base.addingTimeInterval(fraction) }
     return nil
+}
+
+
+/// One line per provider call in ~/Library/Logs/Headroom/providers.log, so a
+/// provider that goes missing leaves its reason (exit code, error text, time).
+enum ProviderLog {
+    private static let lock = NSLock()
+
+    static func write(tool: String, args: [String], seconds: TimeInterval,
+                      result: Result<(out: Data, err: Data), Error>) {
+        let outcome: String
+        switch result {
+        case .success(let r):
+            outcome = "ok out=\(r.out.count)B" + (r.err.isEmpty ? "" : " err=\(clip(r.err))")
+        case .failure(let e):
+            outcome = "FAILED \(clip(Data(e.localizedDescription.utf8)))"
+        }
+        let stamp = ISO8601DateFormatter().string(from: Date())
+        let line = "\(stamp) \(tool) \(args.joined(separator: " ")) \(String(format: "%.1f", seconds))s \(outcome)\n"
+        lock.withLock {
+            let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Headroom")
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let file = dir.appendingPathComponent("providers.log")
+            // Keep the log small: start over past 512 KB.
+            if let size = (try? FileManager.default.attributesOfItem(atPath: file.path)[.size]) as? Int, size > 512_000 {
+                try? FileManager.default.removeItem(at: file)
+            }
+            if let handle = try? FileHandle(forWritingTo: file) {
+                defer { try? handle.close() }
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: Data(line.utf8))
+            } else {
+                try? Data(line.utf8).write(to: file)
+            }
+        }
+    }
+
+    private static func clip(_ data: Data) -> String {
+        String(decoding: data.prefix(300), as: UTF8.self).replacingOccurrences(of: "\n", with: " ")
+    }
 }
