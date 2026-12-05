@@ -56,6 +56,17 @@ Headroom looks for tokscale in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/
 
 On macOS 27 a new menu bar item can start in the overflow (the `«` button). With a menu bar manager such as [holzBar](https://github.com/holzcloud/holzBar), set Headroom to Visible. Keep the app in `/Applications` and signed with a developer identity (the script does both when you have one): on macOS 27 the managers hide an ad-hoc app in `~/Applications` even when it is set to stay visible.
 
+## Test builds
+
+`scripts/bundle.sh` only installs from a clean main that matches origin/main.
+Anything else is refused, so a stale checkout can never wipe new features:
+
+- `scripts/bundle.sh` — install, from clean main only.
+- `scripts/bundle.sh --no-install` — build a "Headroom Dev" test copy that
+  runs next to the installed app (own settings, cache, and menu bar slot).
+- `scripts/bundle.sh --force-branch` — install from any branch or dirty
+  tree. Deliberate use only.
+
 ## Develop
 
 ```bash
