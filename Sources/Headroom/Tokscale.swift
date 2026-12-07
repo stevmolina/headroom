@@ -116,11 +116,12 @@ struct Tokscale: Sendable {
     /// Runs one process to completion or to its deadline. Always returns, even
     /// when the process ignores SIGTERM or a grandchild keeps a pipe open.
     static func runBlocking(_ executable: URL, _ args: [String], timeout: TimeInterval,
-                            extraEnv: [String: String] = [:]) -> Result<(out: Data, err: Data), Error> {
+                            extraEnv: [String: String] = [:], directory: URL? = nil) -> Result<(out: Data, err: Data), Error> {
         let command = args.first ?? ""
         let process = Process()
         process.executableURL = executable
         process.arguments = args
+        process.currentDirectoryURL = directory
         var env = ProcessInfo.processInfo.environment
         env["NO_COLOR"] = "1"
         // A menu bar app starts with a bare PATH; tools tokscale runs (agy) live here.

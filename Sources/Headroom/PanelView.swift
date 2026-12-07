@@ -384,6 +384,10 @@ private struct SettingsMenu: View {
                     launchAtLogin = SMAppService.mainApp.status == .enabled
                 }
             ))
+            Toggle("Recover Muse quota after reset (uses one prompt)", isOn: Binding(
+                get: { store.automaticallyRecoverMuse },
+                set: { store.automaticallyRecoverMuse = $0 }
+            ))
             Divider()
             Text(store.tokscalePath.map { "tokscale: \($0)" } ?? "tokscale not found")
             Divider()

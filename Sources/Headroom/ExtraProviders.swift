@@ -105,6 +105,27 @@ enum Muse {
         }
     }
 
+    /// A single short turn can make Meta publish quota after a reset.
+    static func recover() async {
+        guard let muse = locate() else { return }
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global(qos: .utility).async {
+                defer { continuation.resume() }
+                let workspace = FileManager.default.temporaryDirectory
+                    .appendingPathComponent("headroom-muse-" + UUID().uuidString, isDirectory: true)
+                guard (try? FileManager.default.createDirectory(
+                    at: workspace, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700]
+                )) != nil else { return }
+                defer { try? FileManager.default.removeItem(at: workspace) }
+                let arguments = ["exec", "--provider", "meta", "--max-model-steps", "1",
+                                 "--no-session-log", "--disable-shell", "--disable-write",
+                                 "--disable-web-tools", "--disable-reminders",
+                                 "--disable-request-user-input", "Reply with exactly OK."]
+                _ = Tokscale.runBlocking(muse, arguments, timeout: 30, directory: workspace)
+            }
+        }
+    }
+
     static func decode(_ data: Data) -> Result<ProviderUsage, ProviderProblem> {
         guard let report = try? JSONDecoder().decode(Report.self, from: data) else {
             return .failure(ProviderProblem(provider: "Muse", message: "Could not read muse usage"))
