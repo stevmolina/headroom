@@ -63,6 +63,14 @@ struct Tokscale: Sendable {
         return (cards, ProviderProblem.parse(stderr: err))
     }
 
+    /// Syncs Antigravity IDE usage from any running language server into
+    /// tokscale's cache, which is the only source its `antigravity` client
+    /// reads. Never throws: a failed sync just leaves the last result.
+    func antigravitySync() async -> AntigravitySync? {
+        guard let (out, err) = try? await runCapturing(["antigravity", "sync"], timeout: 90) else { return nil }
+        return AntigravitySync.parse(String(decoding: out + err, as: UTF8.self))
+    }
+
     func sessionsToday() async throws -> SessionsReport {
         try await decode(SessionsReport.self, args: ["sessions", "--json", "--today", "--no-spinner"], timeout: 120)
     }
@@ -211,6 +219,30 @@ struct Tokscale: Sendable {
         }
         return d
     }()
+}
+
+/// What one `tokscale antigravity sync` (or `status`) run found. Zero
+/// connections and zero cached sessions means no language server answered,
+/// so the IDE side of Antigravity spend is missing from every report.
+struct AntigravitySync: Equatable {
+    var cachedSessions: Int
+    var detectedConnections: Int
+
+    static func parse(_ output: String) -> AntigravitySync? {
+        var cached: Int?
+        var connections: Int?
+        for line in output.split(separator: "\n") {
+            let text = line.trimmingCharacters(in: .whitespaces).lowercased()
+            func value(after label: String) -> Int? {
+                guard text.hasPrefix(label) else { return nil }
+                return Int(text.dropFirst(label.count).trimmingCharacters(in: .whitespaces))
+            }
+            if let v = value(after: "cached sessions after sync:") ?? value(after: "cached sessions:") { cached = v }
+            if let v = value(after: "detected connections:") { connections = v }
+        }
+        guard let cached, let connections else { return nil }
+        return AntigravitySync(cachedSessions: cached, detectedConnections: connections)
+    }
 }
 
 /// Parses tokscale's timestamps, which mix `Z` and `+00:00` offsets and

@@ -245,6 +245,14 @@ struct SpendTrendView: View {
                 }
             }
 
+            if let notice = store.antigravityNotice {
+                Text(notice)
+                    .font(.system(size: 10))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+                    .padding(.top, 2)
+            }
+
             if let notice = signInNotice {
                 Text(notice)
                     .font(.system(size: 10))

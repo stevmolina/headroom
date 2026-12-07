@@ -135,6 +135,21 @@ final class HeadroomTests: XCTestCase {
         XCTAssertNil(Burn.runsOutIn(metricId: "x", label: "5h", used: 60, resetsAt: reset, history: h, now: now))
     }
 
+    func testAntigravitySyncParsing() {
+        let sync = """
+          Antigravity sync
+          cache: /tmp/antigravity-cache
+          known sessions: 3
+          detected connections: 1
+          detected sessions: 2
+          cached sessions after sync: 5
+        """
+        XCTAssertEqual(AntigravitySync.parse(sync), AntigravitySync(cachedSessions: 5, detectedConnections: 1))
+        let status = "  detected connections: 0\n  cached sessions: 0\n"
+        XCTAssertEqual(AntigravitySync.parse(status), AntigravitySync(cachedSessions: 0, detectedConnections: 0))
+        XCTAssertNil(AntigravitySync.parse("no numbers here"))
+    }
+
     func testRunTimesOutInsteadOfHanging() async {
         let sleep = Tokscale(executable: URL(fileURLWithPath: "/bin/sleep"))
         let started = Date()

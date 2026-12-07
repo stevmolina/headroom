@@ -152,6 +152,21 @@ final class UsageStore {
     /// Each provider's last cards and when they came, to ride out one failed poll.
     private var lastGood: [String: (cards: [ProviderUsage], at: Date)] = [:]
 
+    /// The last Antigravity sync result, and when a sync was last tried.
+    /// The IDE side of Antigravity spend exists only in tokscale's sync
+    /// cache, so graph reads sync first (at most every ten minutes).
+    private(set) var antigravitySync: AntigravitySync?
+    private var antigravitySyncAttemptedAt: Date?
+    private var antigravitySyncTask: Task<AntigravitySync?, Never>?
+
+    /// Set when a sync found no language server and no cached sessions:
+    /// the Antigravity row then holds CLI use only, and must say so.
+    var antigravityNotice: String? {
+        guard let antigravitySync, antigravitySync.detectedConnections == 0,
+              antigravitySync.cachedSessions == 0 else { return nil }
+        return "Antigravity app spend is missing: no language server found. Open Antigravity, then refresh."
+    }
+
     private var isRefreshingOtherUsage = false
     var isRefreshingUsage: Bool { isRefreshingOtherUsage || isRefreshingMuse }
     private(set) var isRefreshingSessions = false
@@ -360,6 +375,19 @@ final class UsageStore {
         }
     }
 
+    /// Runs `tokscale antigravity sync` at most every ten minutes (or when
+    /// forced), sharing one in-flight run across concurrent readers, so the
+    /// graph and session reads below see any IDE usage there is to see.
+    private func syncAntigravityIfNeeded(using tokscale: Tokscale, force: Bool = false) async {
+        if let task = antigravitySyncTask { _ = await task.value; return }
+        if !force, let at = antigravitySyncAttemptedAt, Date().timeIntervalSince(at) < 600 { return }
+        antigravitySyncAttemptedAt = Date()
+        let task = Task { await tokscale.antigravitySync() }
+        antigravitySyncTask = task
+        if let result = await task.value { antigravitySync = result }
+        antigravitySyncTask = nil
+    }
+
     func refreshActivity(forceWeekSessions: Bool = false) {
         guard let tokscale else { return }
         let lastWeekAttempt = weekSessionsAttemptedAt ?? weekSessionsFetchedAt
@@ -374,6 +402,7 @@ final class UsageStore {
         isRefreshingSessions = true
         Task {
             defer { isRefreshingSessions = false }
+            await syncAntigravityIfNeeded(using: tokscale, force: forceWeekSessions)
             async let sessionsResult = capture { try await tokscale.sessionsToday() }
             async let weekResult = capture { try await tokscale.week() }
             let (s, w) = await (sessionsResult, weekResult)
@@ -407,6 +436,7 @@ final class UsageStore {
         weekSessionsAttemptedAt = Date()
         Task {
             defer { isRefreshingWeekSessions = false }
+            await syncAntigravityIfNeeded(using: tokscale)
             guard let report = try? await tokscale.sessionsWeek() else { return }
             weekSessions = report.sessions
             weekSessionsFetchedAt = Date()
@@ -426,6 +456,7 @@ final class UsageStore {
         monthAttemptedAt = Date()
         Task {
             defer { isRefreshingMonth = false }
+            await syncAntigravityIfNeeded(using: tokscale)
             guard let report = try? await tokscale.month(now: Date()) else { return }
             withAnimation(.smooth(duration: 0.4)) {
                 month = report.contributions
