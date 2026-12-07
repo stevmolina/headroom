@@ -423,13 +423,32 @@ extension HeadroomTests {
         XCTAssertEqual(try XCTUnwrap(plans[1].projectedPercent), 127.027, accuracy: 0.001)
         XCTAssertEqual(plans[1].subQuotas, [.init(label: "5h", used: 15)])
         XCTAssertEqual(plans[1].lastWindowUnused, 34)
-        XCTAssertEqual(plans[3].primaryMetric, "Week")
-        XCTAssertEqual(try XCTUnwrap(plans[3].paceRatio), 0.66, accuracy: 0.001)
-        XCTAssertEqual(plans[3].badgeText, "~34% unused")
+        XCTAssertEqual(plans[3].primaryMetric, "Monthly")
+        XCTAssertEqual(try XCTUnwrap(plans[3].paceRatio), 0.228, accuracy: 0.001)
+        XCTAssertEqual(plans[3].subQuotas, [.init(label: "Week", used: 33)])
+        XCTAssertEqual(plans[3].badgeText, "~77% unused")
         XCTAssertNil(plans[5].paceRatio)
         XCTAssertNil(plans[5].projectedPercent)
         XCTAssertEqual(plans[5].badgeText, "New · 5h 5%")
         XCTAssertEqual(plans[6].badgeText, "Untouched")
+    }
+
+    func testPlansStayHotWhenShorterWindowBlowsUnderCalmLongest() throws {
+        let now = Date(timeIntervalSince1970: 1_800_000_000)
+        let week: TimeInterval = 7 * 86400
+        let month: TimeInterval = 30 * 86400
+        let groups = [
+            plan("OpenCode", [quotaRow("OpenCode", "Monthly", used: 30, resetsAt: now.addingTimeInterval(month * 0.5)),
+                              quotaRow("OpenCode", "Weekly", used: 80, resetsAt: now.addingTimeInterval(week * 0.5)),
+                              quotaRow("OpenCode", "5h", used: 10, resetsAt: now.addingTimeInterval(3600))])
+        ]
+        let plans = InsightsEngine.plans(groups: groups, weekSessions: [], peaks: [:], now: now)
+        XCTAssertEqual(plans.count, 1)
+        XCTAssertEqual(plans[0].primaryMetric, "Monthly")
+        XCTAssertEqual(try XCTUnwrap(plans[0].projectedPercent), 60, accuracy: 0.001)
+        XCTAssertEqual(plans[0].status, .hot)
+        XCTAssertEqual(plans[0].hotQuotaLabel, "Weekly")
+        XCTAssertEqual(plans[0].badgeText, "Weekly hot")
     }
 
     func testPlansFallbackToLongestThenFirstMetricAndMatchWeeklyEfficiency() throws {

@@ -34,6 +34,8 @@ struct PlanInsight: Identifiable, Hashable {
     var status: PlanStatus
     var runsOutIn: TimeInterval?
     var resetsAt: Date?
+    /// A shorter window projected to blow its cap, when the primary is calm.
+    var hotQuotaLabel: String?
     var shortWindowNote: String?
     var subQuotas: [SubQuota]
     var lastWindowUnused: Double?
@@ -58,7 +60,9 @@ struct PlanInsight: Identifiable, Hashable {
 
     var badgeText: String {
         switch status {
-        case .hot: return String(format: "%.2f× · hot", paceRatio ?? 1)
+        case .hot:
+            if let hotQuotaLabel { return "\(hotQuotaLabel) hot" }
+            return String(format: "%.2f× · hot", paceRatio ?? 1)
         case .onTrack: return String(format: "%.2f× · on pace", paceRatio ?? 1)
         case .underused: return "~\(Int(max(0, 100 - (projectedPercent ?? 0)).rounded()))% unused"
         case .fresh: return "New" + (shortWindowNote.map { " · " + $0 } ?? "")
@@ -104,13 +108,26 @@ enum InsightsEngine {
         }
 
         return groups.compactMap { group in
-            guard let row = group.rows.first(where: { ["weekly", "week"].contains(label($0).lowercased()) })
-                    ?? group.rows.max(by: { window($0) < window($1) }) else { return nil }
+            // The headline quota is the longest window: weekly for most plans,
+            // monthly for OpenCode Go. Ties and unknown windows keep the
+            // first row, as `max(by:)` keeps the first maximum.
+            guard let row = group.rows.max(by: { window($0) < window($1) }) else { return nil }
             let elapsed = Burn.elapsedPercent(label: label(row), resetsAt: row.resetsAt, now: now)
             let measuredElapsed = elapsed.flatMap { $0 >= 10 ? $0 : nil }
             let ratio = measuredElapsed.map { row.used / $0 }
             let projected = measuredElapsed.map { min(250, row.used / ($0 / 100)) }
-            let status: PlanStatus
+
+            let otherRows = group.rows.filter { $0.id != row.id }
+            // A shorter window can still blow its cap first (a weekly cap
+            // under a calm monthly): keep that warning on the plan.
+            let blowing = otherRows.compactMap { other -> (row: LimitRow, projected: Double)? in
+                guard let otherElapsed = Burn.elapsedPercent(label: label(other), resetsAt: other.resetsAt, now: now),
+                      otherElapsed >= 10 else { return nil }
+                let otherProjected = min(250, other.used / (otherElapsed / 100))
+                return otherProjected > 105 ? (other, otherProjected) : nil
+            }.max { $0.projected < $1.projected }
+
+            var status: PlanStatus
             if row.used < 0.5, row.resetsAt == nil || (elapsed ?? 100) >= 10 {
                 status = .untouched
             } else if let elapsed, elapsed < 10 {
@@ -120,8 +137,7 @@ enum InsightsEngine {
             } else {
                 status = .unknown
             }
-
-            let otherRows = group.rows.filter { $0.id != row.id }
+            if blowing != nil { status = .hot }
             let shortWindow = otherRows.filter { window($0) > 0 && window($0) < window(row) }
                 .min { window($0) < window($1) }
             let windowLen = window(row)
@@ -144,7 +160,8 @@ enum InsightsEngine {
                 id: group.id, provider: group.provider, group: group.group, plan: group.plan,
                 primaryMetric: row.metric, usedPercent: row.used, elapsedPercent: elapsed,
                 paceRatio: ratio, projectedPercent: projected, status: status,
-                runsOutIn: row.runsOutIn, resetsAt: row.resetsAt,
+                runsOutIn: blowing?.row.runsOutIn ?? row.runsOutIn, resetsAt: row.resetsAt,
+                hotQuotaLabel: (projected ?? 0) > 105 ? nil : blowing.map { $0.row.metric },
                 shortWindowNote: status == .fresh ? shortWindow.map { "\(label($0)) \(Fmt.percent($0.used))" } : nil,
                 subQuotas: otherRows.map { SubQuota(label: $0.metric, used: $0.used) },
                 lastWindowUnused: previousPeak.map { max(0, 100 - $0.maxUsed) },
@@ -569,11 +586,11 @@ private struct ForecastPlot: View {
                 VStack(spacing: 3) {
                     Text(verbatim: label).font(.system(size: 10, weight: .semibold)).monospacedDigit()
                     RoundedRectangle(cornerRadius: 6)
-                        .fill(placeholder && plan.status != .fresh ? .clear : tint.opacity(plan.status == .fresh ? 0.65 : 1))
+                        .fill(placeholder && plan.status != .fresh ? .clear : tint.opacity(plan.status == .fresh ? 0.9 : 1))
                         .overlay {
                             if placeholder && plan.status != .fresh {
                                 RoundedRectangle(cornerRadius: 6)
-                                    .strokeBorder(tint.opacity(0.75), style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
+                                    .strokeBorder(tint, style: StrokeStyle(lineWidth: 1, dash: [2, 2]))
                             }
                         }
                         .overlay {
@@ -595,7 +612,10 @@ private struct ForecastPlot: View {
             }
             .frame(width: width)
             .contentShape(Rectangle())
-            .opacity(dimmed ? 0.45 : 1)
+            // No wash on unselected bars: the outline and label weight
+            // already mark the selection, and 45% opacity made every
+            // other provider colour read as pastel.
+            .opacity(dimmed ? 0.92 : 1)
         }
         .buttonStyle(.plain)
         .accessibilityLabel([plan.provider, plan.subtitle, label].filter { !$0.isEmpty }.joined(separator: ", "))
