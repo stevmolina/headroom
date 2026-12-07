@@ -119,15 +119,44 @@ func paceSentence(_ row: LimitRow, group: LimitGroup, now: Date) -> String {
 
 // MARK: - Providers with no reading
 
+struct MuseQuotaNotice: View {
+    @Environment(UsageStore.self) private var store
+    var problem: ProviderProblem
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(store.isRecoveringMuse ? "Refreshing Muse quota…" : problem.fix)
+                .font(.system(size: 10.5))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if problem.missingMuseQuota == true && !store.isRecoveringMuse {
+                Button("Refresh Muse quota") { store.recoverMuseQuota() }
+                    .font(.system(size: 10.5, weight: .medium))
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                    .disabled(!store.canRecoverMuse)
+                    .help("Uses one Muse prompt if the quota is still missing")
+                Text("May use one Muse prompt")
+                    .font(.system(size: 9.5))
+                    .foregroundStyle(.secondary)
+            }
+        }
+        .help(problem.message)
+    }
+}
+
 /// Providers that are set up but gave no reading: their mark, name and what
 /// to do, so nothing silently disappears from the panel.
 struct ProblemRows: View {
     @Environment(UsageStore.self) private var store
 
     var body: some View {
-        if !store.problems.isEmpty {
+        let problems = store.problems.filter { problem in
+            problem.provider != "Muse" || !store.limitGroups.contains { $0.provider == "Muse" }
+        }
+        if !problems.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                ForEach(store.problems) { problem in
+                ForEach(problems) { problem in
                     HStack(alignment: .firstTextBaseline, spacing: 10) {
                         ProviderMark(provider: problem.provider, size: 15)
                             .opacity(0.55)
@@ -137,11 +166,15 @@ struct ProblemRows: View {
                             Text(problem.provider)
                                 .font(.system(size: 12.5, weight: .medium))
                                 .foregroundStyle(.secondary)
-                            Text(problem.fix)
-                                .font(.system(size: 11))
-                                .foregroundStyle(.tertiary)
-                                .fixedSize(horizontal: false, vertical: true)
-                                .textSelection(.enabled)
+                            if problem.provider == "Muse" {
+                                MuseQuotaNotice(problem: problem)
+                            } else {
+                                Text(problem.fix)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(.tertiary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .textSelection(.enabled)
+                            }
                         }
                         Spacer(minLength: 0)
                     }

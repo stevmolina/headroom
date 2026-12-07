@@ -85,7 +85,15 @@ enum Level {
 @Observable
 final class UsageStore {
     // Latest readings
-    private(set) var usage: [ProviderUsage] = []
+    private var otherUsage: [ProviderUsage] = []
+    var usage: [ProviderUsage] {
+        var cards = otherUsage
+        if let museUsage {
+            let index = cards.firstIndex { $0.provider == "OpenCode" } ?? cards.endIndex
+            cards.insert(museUsage, at: index)
+        }
+        return cards
+    }
     private var sessionsSnapshot: [SessionRow] = []
 
     /// Today's sessions. A snapshot from an earlier day (a restored cache, or
@@ -109,10 +117,31 @@ final class UsageStore {
     private(set) var weekFetchedAt: Date?
 
     /// Providers that are set up but gave no reading, with what to do.
-    private(set) var problems: [ProviderProblem] = []
-    /// The last Muse reading; Muse is asked at most every three minutes.
-    private var museResult: Result<ProviderUsage, ProviderProblem>?
-    private var museFetchedAt: Date?
+    private var otherProblems: [ProviderProblem] = []
+    var problems: [ProviderProblem] { otherProblems + [museProblem].compactMap { $0 } }
+
+    private var museUsage: ProviderUsage?
+    private var museReadingAt: Date?
+    private var museAttemptedAt: Date?
+    private var museFailure: ProviderProblem?
+    private var museRefreshPending = false
+    private(set) var isRefreshingMuse = false
+    private(set) var isRecoveringMuse = false
+    var canRecoverMuse: Bool { museFailure?.missingMuseQuota == true && !isRefreshingMuse }
+
+    private func latestMuseReset(at date: Date) -> Date? {
+        museUsage?.metrics.compactMap(\.resetsAt).filter { $0 <= date }.max()
+    }
+
+    var museProblem: ProviderProblem? {
+        let expired = latestMuseReset(at: now) != nil
+        guard var problem = museFailure ?? (expired ? ProviderProblem(
+            provider: "Muse", message: "Waiting for new quota after the reset", missingMuseQuota: true
+        ) : nil) else { return nil }
+        problem.lastReadingAt = museReadingAt
+        problem.quotaResetPassed = expired
+        return problem
+    }
     /// The last OpenCode Go reading; asked at most every three minutes.
     private var opencodeResult: Result<ProviderUsage, ProviderProblem>?
     private var opencodeFetchedAt: Date?
@@ -123,7 +152,8 @@ final class UsageStore {
     /// Each provider's last cards and when they came, to ride out one failed poll.
     private var lastGood: [String: (cards: [ProviderUsage], at: Date)] = [:]
 
-    private(set) var isRefreshingUsage = false
+    private var isRefreshingOtherUsage = false
+    var isRefreshingUsage: Bool { isRefreshingOtherUsage || isRefreshingMuse }
     private(set) var isRefreshingSessions = false
     private(set) var usageError: String?
     private(set) var activityError: String?
@@ -135,26 +165,35 @@ final class UsageStore {
     private(set) var now = Date()
 
     var hiddenProviders: Set<String> {
-        didSet { UserDefaults.standard.set(Array(hiddenProviders), forKey: "hiddenProviders") }
+        didSet { defaults.set(Array(hiddenProviders), forKey: "hiddenProviders") }
     }
 
     var tokscaleOverride: String {
         didSet {
-            UserDefaults.standard.set(tokscaleOverride, forKey: "tokscalePath")
+            defaults.set(tokscaleOverride, forKey: "tokscalePath")
             resolveTokscale()
         }
     }
 
+    var automaticallyRecoverMuse: Bool {
+        didSet { defaults.set(automaticallyRecoverMuse, forKey: "automaticallyRecoverMuse") }
+    }
+
+    private let defaults: UserDefaults
+    private let support: URL
     private var tokscale: Tokscale?
     private var history = QuotaHistory()
     private var timers: [Timer] = []
 
-    init() {
-        hiddenProviders = Set(UserDefaults.standard.stringArray(forKey: "hiddenProviders") ?? [])
-        tokscaleOverride = UserDefaults.standard.string(forKey: "tokscalePath") ?? ""
+    init(support: URL = AppPaths.support, defaults: UserDefaults = .standard) {
+        self.support = support
+        self.defaults = defaults
+        hiddenProviders = Set(defaults.stringArray(forKey: "hiddenProviders") ?? [])
+        tokscaleOverride = defaults.string(forKey: "tokscalePath") ?? ""
+        automaticallyRecoverMuse = defaults.bool(forKey: "automaticallyRecoverMuse")
         resolveTokscale()
         loadCache()
-        history = QuotaHistory.load()
+        history = QuotaHistory.load(from: support)
     }
 
     func start() {
@@ -193,23 +232,72 @@ final class UsageStore {
 
     // MARK: - Refresh
 
+    func recoverMuseQuota() {
+        guard canRecoverMuse else { return }
+        refreshMuse(force: true, recover: true)
+    }
+
+    private func refreshMuse(force: Bool = false, recover: Bool = false) {
+        if isRefreshingMuse {
+            museRefreshPending = museRefreshPending || force
+            return
+        }
+        let at = Date()
+        let interval: TimeInterval = museFailure?.missingMuseQuota == true ? 30 : 170
+        let justReset = latestMuseReset(at: at).map { $0 > (museAttemptedAt ?? .distantPast) } ?? false
+        guard force || justReset || at.timeIntervalSince(museAttemptedAt ?? .distantPast) >= interval else { return }
+        isRefreshingMuse = true
+        Task {
+            defer {
+                isRefreshingMuse = false
+                isRecoveringMuse = false
+                let pending = museRefreshPending
+                museRefreshPending = false
+                if pending { refreshMuse(force: true) }
+            }
+            var result = await Muse.read()
+            let checkedAt = Date()
+            let reset = latestMuseReset(at: checkedAt)
+            let lastRecovery = defaults.object(forKey: "museRecoveryReset") as? Date ?? .distantPast
+            let autoRecover = automaticallyRecoverMuse && (reset.map { $0 > lastRecovery } ?? false)
+            if case .failure(let problem) = result, problem.missingMuseQuota == true, recover || autoRecover {
+                if let reset { defaults.set(reset, forKey: "museRecoveryReset") }
+                museFailure = problem
+                isRecoveringMuse = true
+                await Muse.recover()
+                result = await Muse.read()
+            }
+            let finishedAt = Date()
+            museAttemptedAt = finishedAt
+            withAnimation(.smooth(duration: 0.6)) {
+                switch result {
+                case .success(let card):
+                    museReadingAt = finishedAt
+                    museUsage = card
+                    museFailure = nil
+                    history.record([card], at: finishedAt)
+                    history.save(to: support)
+                case .failure(let problem):
+                    museFailure = problem
+                case nil:
+                    museUsage = nil
+                    museReadingAt = nil
+                    museFailure = nil
+                }
+            }
+            saveCache()
+        }
+    }
+
     func refreshUsage(forceMuse: Bool = false) {
-        guard !isRefreshingUsage else { return }
+        refreshMuse(force: forceMuse)
+        guard !isRefreshingOtherUsage else { return }
         if tokscale == nil { resolveTokscale() }  // installed after launch
         guard let tokscale else { usageError = Tokscale.Failure.notFound.errorDescription; return }
-        isRefreshingUsage = true
+        isRefreshingOtherUsage = true
         Task {
-            defer { isRefreshingUsage = false }
+            defer { isRefreshingOtherUsage = false }
             do {
-                let museRetryInterval: TimeInterval
-                if case .failure(let problem) = museResult, problem.missingMuseQuota == true {
-                    museRetryInterval = 30
-                } else {
-                    museRetryInterval = 170
-                }
-                let askMuse = forceMuse || (museFetchedAt.map { Date().timeIntervalSince($0) } ?? .infinity) > museRetryInterval
-                let museTask: Task<Result<ProviderUsage, ProviderProblem>?, Never>? =
-                    askMuse ? Task.detached { await Muse.read() } : nil
                 let askOpenCode = (opencodeFetchedAt.map { Date().timeIntervalSince($0) } ?? .infinity) > 170
                 let opencodeTask: Task<Result<ProviderUsage, ProviderProblem>?, Never>? =
                     askOpenCode ? Task.detached { await OpenCode.read() } : nil
@@ -217,10 +305,6 @@ final class UsageStore {
                 let claudeExtraTask: Task<[ProviderUsage], Never>? =
                     askClaudeExtra ? Task.detached { await ClaudeExtraAccounts.readAll() } : nil
                 let reading = try await tokscale.usage()
-                if let museTask {
-                    museResult = await museTask.value
-                    museFetchedAt = Date()
-                }
                 if let opencodeTask {
                     opencodeResult = await opencodeTask.value
                     opencodeFetchedAt = Date()
@@ -230,7 +314,7 @@ final class UsageStore {
                     if !cards.isEmpty { claudeExtraCards = cards }
                     claudeExtraFetchedAt = Date()
                 }
-                var fresh = reading.cards
+                var fresh = reading.cards.filter { $0.provider != "Muse" }
                 // tokscale's Claude card carries no email: name it from the
                 // default config, then add any extra Claude accounts it
                 // cannot see, unless it already reports that email.
@@ -243,48 +327,31 @@ final class UsageStore {
                 where !fresh.contains(where: { $0.provider == "Claude" && $0.email != nil && $0.email == card.email }) {
                     fresh.append(card)
                 }
-                var found = reading.problems
-                for extra in [museResult, opencodeResult] {
-                    switch extra {
-                    case .success(let card): fresh.append(card)
-                    case .failure(let problem): found.append(problem)
-                    case nil: break
-                    }
+                var found = reading.problems.filter { $0.provider != "Muse" }
+                switch opencodeResult {
+                case .success(let card): fresh.append(card)
+                case .failure(let problem): found.append(problem)
+                case nil: break
                 }
                 let at = Date()
                 let succeeded = fresh
-                // One failed poll (a slow reply, a busy lock) should not make a
-                // provider vanish: keep its last cards for 15 minutes.
-                for index in found.indices where found[index].missingMuseQuota == true {
-                    let problem = found[index]
-                    if !fresh.contains(where: { $0.provider == problem.provider }),
-                       let kept = lastGood[problem.provider] {
-                        fresh += kept.cards
-                        found[index].lastReadingAt = kept.at
-                        found[index].quotaResetPassed = kept.cards.flatMap(\.metrics).contains {
-                            $0.resetsAt.map { $0 <= at } ?? false
-                        }
-                    }
-                }
+                // Keep the last cards for 15 minutes after a failed poll.
                 for problem in found where !fresh.contains(where: { $0.provider == problem.provider }) {
                     if let kept = lastGood[problem.provider], at.timeIntervalSince(kept.at) < 15 * 60 {
                         fresh += kept.cards
                     }
                 }
-                found.removeAll { p in p.missingMuseQuota != true && fresh.contains { $0.provider == p.provider } }
+                found.removeAll { p in fresh.contains { $0.provider == p.provider } }
                 for provider in Set(succeeded.map(\.provider)) {
-                    let readingAt = provider == "Muse" ? museFetchedAt ?? at : at
-                    lastGood[provider] = (succeeded.filter { $0.provider == provider }, readingAt)
+                    lastGood[provider] = (succeeded.filter { $0.provider == provider }, at)
                 }
                 withAnimation(.smooth(duration: 0.6)) {
-                    usage = fresh
-                    problems = found
+                    otherUsage = fresh
+                    otherProblems = found
                     usageFetchedAt = at
                 }
-                history.record(fresh.filter { card in
-                    !found.contains { $0.missingMuseQuota == true && $0.provider == card.provider }
-                }, at: at)
-                history.save()
+                history.record(fresh, at: at)
+                history.save(to: support)
                 usageError = nil
                 saveCache()
             } catch {
@@ -314,6 +381,11 @@ final class UsageStore {
                 if case .success(let report) = s {
                     sessionsSnapshot = report.sessions
                     sessionsFetchedAt = Date()
+                    if report.sessions.contains(where: {
+                        $0.client.lowercased() == "muse" && $0.lastActive > (museAttemptedAt ?? .distantPast)
+                    }) {
+                        refreshMuse(force: true)
+                    }
                 }
                 if case .success(let graph) = w {
                     week = graph.contributions
@@ -372,7 +444,8 @@ final class UsageStore {
             let group = card.account?.label
             // Unique per account: two Claude cards must not share one id.
             let id = card.provider + "/" + (card.account?.id ?? card.email ?? group ?? "\(index)")
-            let rows = card.metrics.map { m -> LimitRow in
+            let rows = card.metrics.compactMap { m -> LimitRow? in
+                if card.provider == "Muse", let reset = m.resetsAt, reset <= now { return nil }
                 let rowId = id + "#" + m.label
                 return LimitRow(
                     id: rowId,
@@ -539,30 +612,31 @@ final class UsageStore {
         }
     }
 
-    private static var cacheURL: URL { AppPaths.support.appendingPathComponent("cache.json") }
+    private var cacheURL: URL { support.appendingPathComponent("cache.json") }
 
     private func saveCache() {
         let cache = Cache(usage: usage, usageFetchedAt: usageFetchedAt, sessions: sessionsSnapshot,
                           sessionsFetchedAt: sessionsFetchedAt, week: week, weekFetchedAt: weekFetchedAt,
                           month: month, monthFetchedAt: monthFetchedAt,
                           weekSessions: weekSessions, weekSessionsFetchedAt: weekSessionsFetchedAt,
-                          museReadingAt: lastGood["Muse"]?.at)
+                          museReadingAt: museReadingAt)
         if let data = try? JSONEncoder().encode(cache) {
-            try? data.write(to: Self.cacheURL, options: .atomic)
+            try? data.write(to: cacheURL, options: .atomic)
         }
     }
 
     private func loadCache() {
-        guard let data = try? Data(contentsOf: Self.cacheURL),
+        guard let data = try? Data(contentsOf: cacheURL),
               let cache = try? JSONDecoder().decode(Cache.self, from: data) else { return }
-        usage = cache.usage
+        otherUsage = cache.usage.filter { $0.provider != "Muse" }
+        museUsage = cache.usage.first { $0.provider == "Muse" }
+        museReadingAt = museUsage == nil ? nil : cache.museReadingAt ?? cache.usageFetchedAt
         usageFetchedAt = cache.usageFetchedAt
         // Seed the "last good" cards so a failed first poll after launch
         // keeps the saved numbers instead of dropping the provider.
         if let at = cache.usageFetchedAt {
-            for provider in Set(cache.usage.map(\.provider)) {
-                let readingAt = provider == "Muse" ? cache.museReadingAt ?? at : at
-                lastGood[provider] = (cache.usage.filter { $0.provider == provider }, readingAt)
+            for provider in Set(otherUsage.map(\.provider)) {
+                lastGood[provider] = (otherUsage.filter { $0.provider == provider }, at)
             }
         }
         sessionsSnapshot = cache.sessions

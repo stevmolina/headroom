@@ -65,16 +65,16 @@ struct QuotaHistory: Codable {
         samples[id] = list
     }
 
-    private static var url: URL { AppPaths.support.appendingPathComponent("history.json") }
-
-    static func load() -> QuotaHistory {
+    static func load(from support: URL) -> QuotaHistory {
+        let url = support.appendingPathComponent("history.json")
         guard let data = try? Data(contentsOf: url),
               let h = try? JSONDecoder().decode(QuotaHistory.self, from: data) else { return QuotaHistory() }
         return h
     }
 
-    func save() {
-        if let data = try? JSONEncoder().encode(self) { try? data.write(to: Self.url, options: .atomic) }
+    func save(to support: URL) {
+        let url = support.appendingPathComponent("history.json")
+        if let data = try? JSONEncoder().encode(self) { try? data.write(to: url, options: .atomic) }
     }
 }
 

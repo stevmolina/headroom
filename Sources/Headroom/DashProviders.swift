@@ -440,6 +440,7 @@ fileprivate struct ProvidersPageView: View {
 }
 
 fileprivate struct ProvidersTile: View {
+    @Environment(UsageStore.self) private var store
     var index: Int
     var group: LimitGroup
     var accounts: [LimitGroup] = []
@@ -483,6 +484,9 @@ fileprivate struct ProvidersTile: View {
                 }
                 .frame(maxHeight: .infinity, alignment: .top)
                 .zIndex((hover.forced ?? hover.key)?.hasPrefix("limit:\(index):") == true ? 1 : 0)
+            }
+            if group.provider == "Muse", let problem = store.museProblem {
+                MuseQuotaNotice(problem: problem)
             }
             Rectangle().fill(Theme.hairline).frame(height: 1)
             stats
