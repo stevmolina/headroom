@@ -135,6 +135,34 @@ final class HeadroomTests: XCTestCase {
         XCTAssertNil(Burn.runsOutIn(metricId: "x", label: "5h", used: 60, resetsAt: reset, history: h, now: now))
     }
 
+    func testGraphMergeAddsT3AntigravityDays() {
+        let cm = GraphDay.ClientModel(client: "antigravity-cli", modelId: "gemini-4-neon", cost: 29.7, messages: 568, tokens: nil)
+        let main = GraphReport(contributions: [
+            GraphDay(date: "2026-12-06", totals: .init(tokens: 10, cost: 1, messages: 1), clients: []),
+            GraphDay(date: "2026-12-07", totals: .init(tokens: 5, cost: 0.18, messages: 4), clients: []),
+        ])
+        let t3 = GraphReport(contributions: [
+            GraphDay(date: "2026-12-07", totals: .init(tokens: 87, cost: 29.7, messages: 568), clients: [cm]),
+            GraphDay(date: "2026-12-05", totals: .init(tokens: 3, cost: 2, messages: 2), clients: [cm]),
+        ])
+        let merged = main.merging(t3)
+        XCTAssertEqual(merged.contributions.map(\.date), ["2026-12-05", "2026-12-06", "2026-12-07"])
+        let today = merged.contributions[2]
+        XCTAssertEqual(today.totals.cost, 29.88, accuracy: 0.001)
+        XCTAssertEqual(today.totals.messages, 572)
+        XCTAssertEqual(today.clients, [cm])
+    }
+
+    func testSessionsMergeSkipsDuplicates() throws {
+        let json = #"{"sessions":[{"client":"antigravity-cli","sessionId":"a","models":[],"input":0,"output":0,"cacheRead":0,"cacheWrite":0,"reasoning":0,"cost":2,"messageCount":1,"turnCount":1,"subagentCount":0,"firstActiveMs":0,"lastActiveMs":0}],"totalCost":2}"#
+        let one = try JSONDecoder().decode(SessionsReport.self, from: Data(json.utf8))
+        let merged = one.merging(one)
+        XCTAssertEqual(merged.sessions.count, 1)
+        XCTAssertEqual(merged.totalCost, 2)
+        let other = SessionsReport(sessions: [], totalCost: 0).merging(one)
+        XCTAssertEqual(other.totalCost, 2)
+    }
+
     func testAntigravitySyncParsing() {
         let sync = """
           Antigravity sync
