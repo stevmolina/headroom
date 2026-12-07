@@ -72,15 +72,15 @@ struct Tokscale: Sendable {
     }
 
     func sessionsToday() async throws -> SessionsReport {
-        try await decode(SessionsReport.self, args: ["sessions", "--json", "--today", "--no-spinner"], timeout: 120)
+        try await sessions(["sessions", "--json", "--today", "--no-spinner"])
     }
 
     func sessionsWeek() async throws -> SessionsReport {
-        try await decode(SessionsReport.self, args: ["sessions", "--json", "--week", "--no-spinner"], timeout: 120)
+        try await sessions(["sessions", "--json", "--week", "--no-spinner"])
     }
 
     func week() async throws -> GraphReport {
-        try await decode(GraphReport.self, args: ["graph", "--week", "--no-spinner"], timeout: 120)
+        try await graph(["graph", "--week", "--no-spinner"])
     }
 
     func month(now: Date = Date()) async throws -> GraphReport {
@@ -91,8 +91,60 @@ struct Tokscale: Sendable {
         f.calendar = Calendar(identifier: .gregorian)
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd"
-        let args = ["graph", "--since", f.string(from: start), "--until", f.string(from: end), "--no-spinner"]
-        return try await decode(GraphReport.self, args: args, timeout: 120)
+        return try await graph(["graph", "--since", f.string(from: start), "--until", f.string(from: end), "--no-spinner"])
+    }
+
+    // MARK: - Antigravity run by T3 Code
+
+    /// T3 Code runs Antigravity with its own home folder, so those chats land
+    /// under ~/.t3/userdata/providers/antigravity/<id>/antigravity-acp, which
+    /// tokscale never reads. Each such folder gets a stand-in home whose
+    /// .gemini/antigravity-cli links to it; tokscale reads that with --home.
+    static func t3AntigravityHomes(fm: FileManager = .default) -> [String] {
+        let home = fm.homeDirectoryForCurrentUser.path
+        let providers = "\(home)/.t3/userdata/providers/antigravity"
+        guard let ids = try? fm.contentsOfDirectory(atPath: providers) else { return [] }
+        let support = (fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?.path
+            ?? "\(home)/Library/Application Support") + "/Headroom/antigravity-homes"
+        var homes: [String] = []
+        for id in ids.sorted() {
+            let source = "\(providers)/\(id)/antigravity-acp"
+            guard fm.fileExists(atPath: "\(source)/conversations") else { continue }
+            let shadow = "\(support)/\(id)"
+            let gemini = "\(shadow)/.gemini"
+            let link = "\(gemini)/antigravity-cli"
+            if (try? fm.destinationOfSymbolicLink(atPath: link)) != source {
+                try? fm.removeItem(atPath: link)
+                try? fm.createDirectory(atPath: gemini, withIntermediateDirectories: true)
+                guard (try? fm.createSymbolicLink(atPath: link, withDestinationPath: source)) != nil else { continue }
+            }
+            homes.append(shadow)
+        }
+        return homes
+    }
+
+    /// The same report for each T3 Antigravity home, Antigravity CLI rows only.
+    /// A failed extra read is skipped: it must never hide the main report.
+    private func t3Antigravity<T: Decodable>(_ type: T.Type, args: [String]) async -> [T] {
+        var out: [T] = []
+        for home in Self.t3AntigravityHomes() {
+            if let r = try? await decode(T.self, args: args + ["--home", home, "--client", "antigravity-cli"], timeout: 120) {
+                out.append(r)
+            }
+        }
+        return out
+    }
+
+    private func graph(_ args: [String]) async throws -> GraphReport {
+        async let extra = t3Antigravity(GraphReport.self, args: args)
+        let main = try await decode(GraphReport.self, args: args, timeout: 120)
+        return await extra.reduce(main) { $0.merging($1) }
+    }
+
+    private func sessions(_ args: [String]) async throws -> SessionsReport {
+        async let extra = t3Antigravity(SessionsReport.self, args: args)
+        let main = try await decode(SessionsReport.self, args: args, timeout: 120)
+        return await extra.reduce(main) { $0.merging($1) }
     }
 
     // MARK: - Process plumbing

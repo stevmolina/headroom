@@ -159,13 +159,20 @@ final class UsageStore {
     private var antigravitySyncAttemptedAt: Date?
     private var antigravitySyncTask: Task<AntigravitySync?, Never>?
 
-    /// Set when a sync found no language server and no cached sessions:
-    /// the Antigravity row then holds CLI use only, and must say so.
+    /// Set when the Antigravity app is installed but a sync found no language
+    /// server and no cached sessions, so its IDE spend is missing. Without the
+    /// app there is nothing to open, and the row is complete (CLI plus T3).
     var antigravityNotice: String? {
-        guard let antigravitySync, antigravitySync.detectedConnections == 0,
+        guard Self.antigravityAppInstalled, let antigravitySync, antigravitySync.detectedConnections == 0,
               antigravitySync.cachedSessions == 0 else { return nil }
         return "Antigravity app spend is missing: no language server found. Open Antigravity, then refresh."
     }
+
+    private static let antigravityAppInstalled: Bool = {
+        let fm = FileManager.default
+        let home = fm.homeDirectoryForCurrentUser.path
+        return ["/Applications/Antigravity.app", "\(home)/Applications/Antigravity.app"].contains { fm.fileExists(atPath: $0) }
+    }()
 
     private var isRefreshingOtherUsage = false
     var isRefreshingUsage: Bool { isRefreshingOtherUsage || isRefreshingMuse }

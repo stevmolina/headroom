@@ -52,6 +52,12 @@ struct ProviderUsage: Codable, Hashable {
 struct SessionsReport: Codable {
     var sessions: [SessionRow]
     var totalCost: Double
+
+    func merging(_ other: SessionsReport) -> SessionsReport {
+        let known = Set(sessions.map { "\($0.client)/\($0.sessionId)" })
+        let fresh = other.sessions.filter { !known.contains("\($0.client)/\($0.sessionId)") }
+        return SessionsReport(sessions: sessions + fresh, totalCost: totalCost + fresh.reduce(0) { $0 + $1.cost })
+    }
 }
 
 struct SessionRow: Codable, Hashable, Identifiable {
@@ -109,6 +115,23 @@ struct SessionRow: Codable, Hashable, Identifiable {
 
 struct GraphReport: Codable {
     var contributions: [GraphDay]
+
+    /// Adds another report's days: same-date days sum, new dates join in order.
+    func merging(_ other: GraphReport) -> GraphReport {
+        var byDate = Dictionary(contributions.map { ($0.date, $0) }, uniquingKeysWith: { a, _ in a })
+        for day in other.contributions {
+            if var d = byDate[day.date] {
+                d.totals.tokens += day.totals.tokens
+                d.totals.cost += day.totals.cost
+                d.totals.messages += day.totals.messages
+                d.clients += day.clients
+                byDate[day.date] = d
+            } else {
+                byDate[day.date] = day
+            }
+        }
+        return GraphReport(contributions: byDate.values.sorted { $0.date < $1.date })
+    }
 }
 
 struct GraphDay: Codable, Hashable {
