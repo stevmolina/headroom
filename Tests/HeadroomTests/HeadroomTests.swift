@@ -197,6 +197,23 @@ final class HeadroomTests: XCTestCase {
         do { _ = try await missing.run([], timeout: 5); XCTFail("expected an error") } catch {}
     }
 
+    func testLocateUsesTokscaleInsideTheAppBundle() throws {
+        let fm = FileManager.default
+        let app = fm.temporaryDirectory.appendingPathComponent("hr-\(UUID().uuidString).app")
+        defer { try? fm.removeItem(at: app) }
+        let resources = app.appendingPathComponent("Contents/Resources")
+        try fm.createDirectory(at: resources, withIntermediateDirectories: true)
+        try fm.createDirectory(at: app.appendingPathComponent("Contents/MacOS"), withIntermediateDirectories: true)
+        let bundle = try XCTUnwrap(Bundle(url: app))
+        // No bundled binary: the bundle contributes a path, but nothing is found there.
+        XCTAssertFalse(Tokscale.bundledPaths(in: bundle).contains { fm.isExecutableFile(atPath: $0) })
+        let bin = resources.appendingPathComponent("tokscale")
+        try "#!/bin/sh\n".write(to: bin, atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: bin.path)
+        let found = try XCTUnwrap(Tokscale.locate(override: nil, bundle: bundle))
+        XCTAssertEqual(found.executable.resolvingSymlinksInPath().path, bin.resolvingSymlinksInPath().path)
+    }
+
     func testSessionRowToleratesMissingFields() throws {
         let json = #"{"sessions":[{"client":"codex","sessionId":"s1","models":null,"cost":1.5}],"totalCost":1.5}"#
         let report = try Tokscale.decoder.decode(SessionsReport.self, from: Data(json.utf8))

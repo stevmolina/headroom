@@ -38,9 +38,30 @@ Every call runs off the main thread with a timeout. The last reading is saved to
 
 ## Install
 
-Requirements: macOS 14 or later, Xcode command line tools, and a tokscale build with the `sessions` command.
+Requirements: a Mac with Apple silicon (M1 or newer) and macOS 14 or later. You do not need Xcode or Rust.
+
+Paste this in Terminal:
 
 ```bash
+curl -fsSL https://raw.githubusercontent.com/stevmolina/headroom/main/install.sh | bash
+```
+
+It downloads the latest release, checks its checksum, installs `Headroom.app` into `/Applications` and opens it. Run the same command again to update. The app carries its own copy of tokscale.
+
+There is no download button on purpose. macOS blocks an app downloaded in a browser unless the developer pays Apple for a certificate. The Terminal command does not trigger that block, so the app opens normally.
+
+On macOS 27 a new menu bar item can start in the overflow (the `«` button). With a menu bar manager such as [holzBar](https://github.com/holzcloud/holzBar), set Headroom to Visible. The released app is signed ad hoc, not with a developer identity, and on macOS 27 some managers hide an ad-hoc app even when it is set to stay visible. If yours does, drag the item out of the overflow by hand with Cmd-drag, or build from source with your own signing identity (below).
+
+Installer options (environment variables): `HEADROOM_VERSION=v0.1.42` installs a specific release, `HEADROOM_INSTALL_DIR=$HOME/Applications` installs elsewhere, `HEADROOM_NO_OPEN=1` skips opening the app.
+
+## Build from source
+
+Requirements: macOS 14 or later, **full Xcode** from the App Store (the Command Line Tools alone are not enough: on the macOS 27 SDK, SwiftUI's `@State` is a macro whose plugin ships only in Xcode.app), and Rust to build tokscale.
+
+```bash
+# 0. Point the tools at Xcode (once)
+sudo xcode-select -s /Applications/Xcode.app/Contents/Developer
+
 # 1. tokscale with `sessions --json` (until it ships upstream)
 git clone https://github.com/stevmolina/tokscale && cd tokscale
 git checkout integration/headroom
@@ -52,19 +73,23 @@ git clone https://github.com/stevmolina/headroom && cd headroom
 scripts/bundle.sh          # builds Headroom.app, installs to /Applications and opens it
 ```
 
-Headroom looks for tokscale in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and `~/.cargo/bin`, or at `$HEADROOM_TOKSCALE`.
+A build from source looks for tokscale in `~/.local/bin`, `/opt/homebrew/bin`, `/usr/local/bin` and `~/.cargo/bin`, or at `$HEADROOM_TOKSCALE`. A released app looks at `$HEADROOM_TOKSCALE` first, then its own bundled copy, then those places.
 
-On macOS 27 a new menu bar item can start in the overflow (the `«` button). With a menu bar manager such as [holzBar](https://github.com/holzcloud/holzBar), set Headroom to Visible. Keep the app in `/Applications` and signed with a developer identity (the script does both when you have one): on macOS 27 the managers hide an ad-hoc app in `~/Applications` even when it is set to stay visible.
+`scripts/bundle.sh` signs with your Apple Development identity when you have one, which keeps menu bar managers from hiding the app. If it stops with a message about Xcode, follow the two commands it prints.
+
+## Releases
+
+The owner publishes with `scripts/release.sh` from clean main. It builds Headroom, builds tokscale from the `integration/headroom` branch, puts tokscale inside the app, signs ad hoc, zips, and runs `gh release create` with the zip and a sha256 file. `--prerelease` works from any branch for testing.
 
 ## Test builds
 
 `scripts/bundle.sh` only installs from a clean main that matches origin/main.
 Anything else is refused, so a stale checkout can never wipe new features:
 
-- `scripts/bundle.sh` — install, from clean main only.
-- `scripts/bundle.sh --no-install` — build a "Headroom Dev" test copy that
+- `scripts/bundle.sh`: install, from clean main only.
+- `scripts/bundle.sh --no-install`: build a "Headroom Dev" test copy that
   runs next to the installed app (own settings, cache, and menu bar slot).
-- `scripts/bundle.sh --force-branch` — install from any branch or dirty
+- `scripts/bundle.sh --force-branch`: install from any branch or dirty
   tree. Deliberate use only.
 
 ## Develop
