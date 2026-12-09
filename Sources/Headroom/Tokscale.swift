@@ -29,12 +29,13 @@ struct Tokscale: Sendable {
     let executable: URL
 
     /// Finds the binary: an explicit setting first, then the usual install places.
-    static func locate(override: String?) -> Tokscale? {
+    static func locate(override: String?, bundle: Bundle = .main) -> Tokscale? {
         let fm = FileManager.default
         let home = fm.homeDirectoryForCurrentUser.path
         var candidates: [String] = []
         if let override, !override.isEmpty { candidates.append((override as NSString).expandingTildeInPath) }
         if let env = ProcessInfo.processInfo.environment["HEADROOM_TOKSCALE"] { candidates.append(env) }
+        candidates += bundledPaths(in: bundle)
         candidates += [
             "\(home)/.local/bin/tokscale",
             "/opt/homebrew/bin/tokscale",
@@ -47,6 +48,17 @@ struct Tokscale: Sendable {
             return Tokscale(executable: URL(fileURLWithPath: path))
         }
         return nil
+    }
+
+    /// A tokscale shipped inside the app. Release builds carry one in
+    /// Contents/Resources; builds from scripts/bundle.sh carry none.
+    static func bundledPaths(in bundle: Bundle) -> [String] {
+        var paths: [String] = []
+        if let resources = bundle.resourceURL { paths.append(resources.appendingPathComponent("tokscale").path) }
+        if let macOS = bundle.executableURL?.deletingLastPathComponent() {
+            paths.append(macOS.appendingPathComponent("tokscale").path)
+        }
+        return paths
     }
 
     /// The providers' limits, plus the providers that failed and why. Only a

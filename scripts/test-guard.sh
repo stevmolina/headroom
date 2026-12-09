@@ -85,6 +85,34 @@ check "behind exit 1" "1" "$code"
 run_bundle "$TMP/behind" "--bogus"
 check "unknown flag" "unknown flag" "$out"
 
+# 5. Command Line Tools only: the Xcode preflight stops with the fix.
+mkdir -p "$TMP/fakebin"
+printf '#!/bin/sh\necho /Library/Developer/CommandLineTools\n' > "$TMP/fakebin/xcode-select"
+chmod +x "$TMP/fakebin/xcode-select"
+set +e
+out="$(PATH="$TMP/fakebin:$PATH" bash -c "cd '$ROOT' && . scripts/lib/assemble-app.sh && require_full_xcode" 2>&1)"
+code=$?
+set -e
+check "clt preflight message" "full Xcode" "$out"
+check "clt preflight fix" "sudo xcode-select -s /Applications/Xcode.app/Contents/Developer" "$out"
+check "clt preflight installer hint" "install.sh" "$out"
+check "clt preflight exit 1" "1" "$code"
+
+# 6. release.sh refuses a non-main branch without --prerelease.
+setup_clone rel
+mkdir -p "$TMP/rel/scripts/lib"
+cp "$ROOT/scripts/release.sh" "$TMP/rel/scripts/release.sh"
+cp "$ROOT/scripts/lib/assemble-app.sh" "$TMP/rel/scripts/lib/assemble-app.sh"
+cd "$TMP/rel"
+git checkout -qb feature
+set +e
+out="$("$TMP/rel/scripts/release.sh" 2>&1)"
+code=$?
+set -e
+cd "$TMP"
+check "release refuses branch" "not on main (on 'feature')" "$out"
+check "release exit 1" "1" "$code"
+
 if [ "${1:-}" = "--full" ]; then
   cd "$ROOT"
   before="$(stat -f %m /Applications/Headroom.app 2>/dev/null || echo 0)"
