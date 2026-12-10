@@ -218,33 +218,40 @@ final class UsageStore {
         history = QuotaHistory.load(from: support)
     }
 
+    private var panelIsOpen = false
+    private var usageAttemptedAt: Date?
+    private var activityAttemptedAt: Date?
+    private var pendingUsage = false
+    private var pendingActivity = false
+
     func start() {
         guard timers.isEmpty else { return }
         refreshUsage()
         refreshActivity()
-        timers.append(Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { _ in
-            Task { @MainActor in self.refreshUsage() }
-        })
-        timers.append(Timer.scheduledTimer(withTimeInterval: 180, repeats: true) { _ in
-            Task { @MainActor in self.refreshActivity() }
-        })
         timers.append(Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { _ in
-            Task { @MainActor in self.now = Date() }
+            Task { @MainActor in self.tick() }
         })
     }
 
-    /// Called when the panel opens: quota always, activity when it is stale.
-    func panelOpened() {
+    private func tick() {
         now = Date()
-        refreshUsage()
-        if (sessionsFetchedAt.map { now.timeIntervalSince($0) } ?? .infinity) > 30 {
-            refreshActivity()
-        }
+        if RefreshSchedule.due(last: usageAttemptedAt, now: now, interval: panelIsOpen ? 60 : 300) { refreshUsage() }
+        if RefreshSchedule.due(last: activityAttemptedAt, now: now, interval: panelIsOpen ? 300 : 1800) { refreshActivity() }
     }
+
+    func panelOpened() {
+        panelIsOpen = true
+        now = Date()
+        if RefreshSchedule.due(last: usageFetchedAt, now: now, interval: 60) { refreshUsage() }
+        if RefreshSchedule.due(last: sessionsFetchedAt, now: now, interval: 120) { refreshActivity() }
+    }
+
+    func panelClosed() { panelIsOpen = false }
 
     func refreshAll() {
-        refreshUsage(forceMuse: true)
-        refreshActivity(forceWeekSessions: true)
+        // Muse reads sit outside the tokscale gate, so they never wait for a scan.
+        if isRefreshingOtherUsage { pendingUsage = true; refreshMuse(force: true) } else { refreshUsage(forceMuse: true) }
+        if isRefreshingSessions { pendingActivity = true } else { refreshActivity(forceWeekSessions: true) }
     }
 
     private func resolveTokscale() {
@@ -317,8 +324,12 @@ final class UsageStore {
         if tokscale == nil { resolveTokscale() }  // installed after launch
         guard let tokscale else { usageError = Tokscale.Failure.notFound.errorDescription; return }
         isRefreshingOtherUsage = true
+        usageAttemptedAt = Date()
         Task {
-            defer { isRefreshingOtherUsage = false }
+            defer {
+                isRefreshingOtherUsage = false
+                if pendingUsage { pendingUsage = false; refreshUsage() }
+            }
             do {
                 let askOpenCode = (opencodeFetchedAt.map { Date().timeIntervalSince($0) } ?? .infinity) > 170
                 let opencodeTask: Task<Result<ProviderUsage, ProviderProblem>?, Never>? =
@@ -398,17 +409,21 @@ final class UsageStore {
     func refreshActivity(forceWeekSessions: Bool = false) {
         guard let tokscale else { return }
         let lastWeekAttempt = weekSessionsAttemptedAt ?? weekSessionsFetchedAt
-        if forceWeekSessions || (lastWeekAttempt.map { Date().timeIntervalSince($0) } ?? .infinity) > 600 {
+        if forceWeekSessions || (lastWeekAttempt.map { Date().timeIntervalSince($0) } ?? .infinity) > (panelIsOpen ? 1800 : 7200) {
             refreshWeekSessions(using: tokscale)
         }
         let lastMonthAttempt = monthAttemptedAt ?? monthFetchedAt
-        if forceWeekSessions || (lastMonthAttempt.map { Date().timeIntervalSince($0) } ?? .infinity) > 600 {
+        if forceWeekSessions || (lastMonthAttempt.map { Date().timeIntervalSince($0) } ?? .infinity) > (panelIsOpen ? 1800 : 7200) {
             refreshMonthGraph(using: tokscale)
         }
         guard !isRefreshingSessions else { return }
         isRefreshingSessions = true
+        activityAttemptedAt = Date()
         Task {
-            defer { isRefreshingSessions = false }
+            defer {
+                isRefreshingSessions = false
+                if pendingActivity { pendingActivity = false; refreshActivity(forceWeekSessions: true) }
+            }
             await syncAntigravityIfNeeded(using: tokscale, force: forceWeekSessions)
             async let sessionsResult = capture { try await tokscale.sessionsToday() }
             async let weekResult = capture { try await tokscale.week() }
@@ -702,4 +717,10 @@ enum AppPaths {
 /// Runs a throwing async call and keeps its outcome, so two calls can run in parallel.
 func capture<T>(_ body: () async throws -> T) async -> Result<T, Error> {
     do { return .success(try await body()) } catch { return .failure(error) }
+}
+
+struct RefreshSchedule {
+    static func due(last: Date?, now: Date, interval: TimeInterval) -> Bool {
+        last.map { now.timeIntervalSince($0) >= interval } ?? true
+    }
 }

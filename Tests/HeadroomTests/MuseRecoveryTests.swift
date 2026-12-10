@@ -15,8 +15,8 @@ final class MuseRecoveryTests: XCTestCase {
         store.refreshUsage()
         try await wait { !store.isRefreshingUsage }
         XCTAssertNotNil(store.usageError)
-        XCTAssertEqual(store.limitGroups.first?.rows.map(\.remaining), [55, 2])
-        XCTAssertEqual(fixture.store().limitGroups.first?.rows.map(\.remaining), [55, 2])
+        XCTAssertEqual(store.limitGroups.first(where: { $0.provider == "Muse" })?.rows.map(\.remaining), [55, 2])
+        XCTAssertEqual(fixture.store().limitGroups.first(where: { $0.provider == "Muse" })?.rows.map(\.remaining), [55, 2])
     }
 
     func testManualRecoveryShowsFreshQuotaAndDoesNotRepeatOnAHealthyRead() async throws {
@@ -26,7 +26,7 @@ final class MuseRecoveryTests: XCTestCase {
         let store = fixture.store()
         store.refreshUsage()
         try await wait { !store.isRefreshingUsage }
-        XCTAssertEqual(store.limitGroups.first?.rows.count, 0)
+        XCTAssertEqual(store.limitGroups.first(where: { $0.provider == "Muse" })?.rows.count, 0)
         try fixture.missing()
         try fixture.set("recovery-mode", "succeed")
 
@@ -38,7 +38,7 @@ final class MuseRecoveryTests: XCTestCase {
 
         store.recoverMuseQuota()
         try await wait { !store.isRefreshingUsage }
-        XCTAssertEqual(store.limitGroups.first?.rows.map(\.remaining), [100, 100])
+        XCTAssertEqual(store.limitGroups.first(where: { $0.provider == "Muse" })?.rows.map(\.remaining), [100, 100])
         XCTAssertNil(store.museProblem)
         store.recoverMuseQuota()
         XCTAssertEqual(fixture.calls("exec"), 1)
@@ -101,7 +101,7 @@ final class MuseRecoveryTests: XCTestCase {
         XCTAssertNil(store.activityError)
         XCTAssertEqual(fixture.calls("usage"), 2)
         XCTAssertEqual(fixture.calls("exec"), 0)
-        XCTAssertEqual(store.limitGroups.first?.rows.map(\.remaining), [55, 2])
+        XCTAssertEqual(store.limitGroups.first(where: { $0.provider == "Muse" })?.rows.map(\.remaining), [55, 2])
     }
 
     private func wait(_ ready: () -> Bool) async throws {

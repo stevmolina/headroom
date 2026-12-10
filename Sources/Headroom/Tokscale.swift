@@ -174,12 +174,18 @@ struct Tokscale: Sendable {
         try await runCapturing(args, timeout: timeout).out
     }
 
+    /// One tokscale process at a time: a history scan takes 10 to 20 s of a full core.
+    /// Waiting here does not count toward a command's timeout.
+    private static let processGate = NSLock()
+
     /// Runs and returns both stdout and stderr.
     func runCapturing(_ args: [String], timeout: TimeInterval,
                       env: [String: String] = [:]) async throws -> (out: Data, err: Data) {
         let executable = self.executable
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
+                Self.processGate.lock()
+                defer { Self.processGate.unlock() }
                 continuation.resume(with: Self.runBlocking(executable, args, timeout: timeout, extraEnv: env))
             }
         }
