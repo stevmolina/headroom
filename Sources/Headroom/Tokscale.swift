@@ -174,6 +174,8 @@ struct Tokscale: Sendable {
         try await runCapturing(args, timeout: timeout).out
     }
 
+    /// One tokscale process at a time: a history scan takes 10 to 20 s of a full core.
+    /// Waiting here does not count toward a command's timeout.
     private static let processGate = NSLock()
 
     /// Runs and returns both stdout and stderr.

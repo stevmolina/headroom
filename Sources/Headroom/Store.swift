@@ -249,7 +249,8 @@ final class UsageStore {
     func panelClosed() { panelIsOpen = false }
 
     func refreshAll() {
-        if isRefreshingOtherUsage { pendingUsage = true } else { refreshUsage(forceMuse: true) }
+        // Muse reads sit outside the tokscale gate, so they never wait for a scan.
+        if isRefreshingOtherUsage { pendingUsage = true; refreshMuse(force: true) } else { refreshUsage(forceMuse: true) }
         if isRefreshingSessions { pendingActivity = true } else { refreshActivity(forceWeekSessions: true) }
     }
 
@@ -327,7 +328,7 @@ final class UsageStore {
         Task {
             defer {
                 isRefreshingOtherUsage = false
-                if pendingUsage { pendingUsage = false; refreshUsage(forceMuse: true) }
+                if pendingUsage { pendingUsage = false; refreshUsage() }
             }
             do {
                 let askOpenCode = (opencodeFetchedAt.map { Date().timeIntervalSince($0) } ?? .infinity) > 170
