@@ -217,6 +217,7 @@ final class StatusController: NSObject {
     }
 
     private func close() {
+        store.panelClosed()
         guard let panel, isOpen else { return }
         isOpen = false
         closedAt = Date()

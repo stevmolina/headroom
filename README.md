@@ -30,9 +30,11 @@ Headroom does not read any provider itself. It runs [tokscale](https://github.co
 
 | Section | Command | How often |
 |---|---|---|
-| Limits | `tokscale usage --json` | every 60 s and when the panel opens |
-| Today | `tokscale graph --week` | every 3 min and when the panel opens |
-| Now, Sessions | `tokscale sessions --json --today` | every 3 min and when the panel opens |
+| Limits | `tokscale usage --json` | every 60 s open, 5 min closed; on open if over 60 s old |
+| Today | `tokscale graph --week` | every 5 min open, 30 min closed; on open if over 2 min old |
+| Now, Sessions | `tokscale sessions --json --today` | every 5 min open, 30 min closed; on open if over 2 min old |
+
+Week sessions and the 30-day graph refresh every 30 min open and 2 h closed. Only one tokscale process runs at a time.
 
 Every call runs off the main thread with a timeout. The last reading is saved to `~/Library/Application Support/Headroom/`, so the panel never goes blank: it shows "Updated 40s ago" instead. The forecast uses your recent pace when Headroom has seen a reading 15 to 90 minutes earlier, and the average pace since the window opened otherwise.
 
