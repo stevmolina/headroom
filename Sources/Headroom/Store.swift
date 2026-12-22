@@ -344,7 +344,7 @@ final class UsageStore {
                 }
                 if let claudeExtraTask {
                     let cards = await claudeExtraTask.value
-                    if !cards.isEmpty { claudeExtraCards = cards }
+                    claudeExtraCards = cards
                     claudeExtraFetchedAt = Date()
                 }
                 var fresh = reading.cards.filter { $0.provider != "Muse" }
@@ -358,7 +358,7 @@ final class UsageStore {
                 }
                 if !fresh.contains(where: { $0.provider == "Claude" }),
                    let data = try? Data(contentsOf: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude.json")),
-                   let card = ClaudeExtraAccounts.cachedDefault(data) {
+                   let card = ClaudeExtraAccounts.cachedUsage(data) {
                     fresh.append(card)
                 }
                 for card in claudeExtraCards

@@ -298,7 +298,7 @@ enum ClaudeExtraAccounts {
     }
 
     /// Claude Code can refresh its own usage even when tokscale cannot read its credentials.
-    static func cachedDefault(_ data: Data, now: Date = Date()) -> ProviderUsage? {
+    static func cachedUsage(_ data: Data, now: Date = Date()) -> ProviderUsage? {
         guard let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let account = config["oauthAccount"] as? [String: Any],
               let id = account["accountUuid"] as? String, !id.isEmpty,
@@ -361,7 +361,12 @@ enum ClaudeExtraAccounts {
     static func readAll() async -> [ProviderUsage] {
         var cards: [ProviderUsage] = []
         for dir in configDirs() {
-            if let card = await read(dir: dir) { cards.append(card) }
+            if let card = await read(dir: dir) {
+                cards.append(card)
+            } else if let data = try? Data(contentsOf: dir.appendingPathComponent(".claude.json")),
+                      let card = cachedUsage(data) {
+                cards.append(card)
+            }
         }
         return cards
     }

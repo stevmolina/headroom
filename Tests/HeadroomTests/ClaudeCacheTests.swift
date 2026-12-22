@@ -5,7 +5,7 @@ final class ClaudeCacheTests: XCTestCase {
     func testDefaultAccountFallback() throws {
         let data = Data(#"{"oauthAccount":{"accountUuid":"a","emailAddress":"a@example.org"},"cachedUsageUtilization":{"accountUuid":"a","fetchedAtMs":100000,"utilization":{"limits":[{"kind":"weekly_all","percent":59,"percent_precise":58.4}]}}}"#.utf8)
         func read(_ data: Data, at time: Double) -> ProviderUsage? {
-            ClaudeExtraAccounts.cachedDefault(data, now: Date(timeIntervalSince1970: time))
+            ClaudeExtraAccounts.cachedUsage(data, now: Date(timeIntervalSince1970: time))
         }
         let card = try XCTUnwrap(read(data, at: 110))
         XCTAssertEqual(card.email, "a@example.org")
