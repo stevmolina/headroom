@@ -297,6 +297,23 @@ enum ClaudeExtraAccounts {
         var limits: [Limit]?
     }
 
+    /// Claude Code can refresh its own usage even when tokscale cannot read its credentials.
+    static func cachedDefault(_ data: Data, now: Date = Date()) -> ProviderUsage? {
+        guard let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let account = config["oauthAccount"] as? [String: Any],
+              let id = account["accountUuid"] as? String, !id.isEmpty,
+              let email = account["emailAddress"] as? String, !email.isEmpty,
+              let cache = config["cachedUsageUtilization"] as? [String: Any],
+              cache["accountUuid"] as? String == id,
+              let ms = cache["fetchedAtMs"] as? Double,
+              (0..<900).contains(now.timeIntervalSince1970 - ms / 1000),
+              let usage = cache["utilization"] as? [String: Any],
+              let report = try? JSONSerialization.data(withJSONObject: usage),
+              var card = decode(report, email: email, plan: nil) else { return nil }
+        card.metrics.removeAll { ($0.resetsAt ?? .distantFuture) <= now }
+        return card.metrics.isEmpty ? nil : card
+    }
+
     /// Usage JSON → one Claude card. Pure, so it is testable.
     static func decode(_ data: Data, email: String?, plan: String?) -> ProviderUsage? {
         guard let report = try? JSONDecoder().decode(UsageReport.self, from: data),
