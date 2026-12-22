@@ -356,6 +356,11 @@ final class UsageStore {
                         fresh[i].email = email
                     }
                 }
+                if !fresh.contains(where: { $0.provider == "Claude" }),
+                   let data = try? Data(contentsOf: FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".claude.json")),
+                   let card = ClaudeExtraAccounts.cachedDefault(data) {
+                    fresh.append(card)
+                }
                 for card in claudeExtraCards
                 where !fresh.contains(where: { $0.provider == "Claude" && $0.email != nil && $0.email == card.email }) {
                     fresh.append(card)
