@@ -301,7 +301,8 @@ struct ProviderTileItem: Identifiable, Equatable {
                 plan: plans.count == 1 ? plans.first : nil,
                 email: accounts.count == 1 ? first.email : nil,
                 rows: LimitGroup.summaryRows(accounts),
-                freeResets: accounts.reduce(0) { $0 + $1.freeResets })
+                freeResets: accounts.reduce(0) { $0 + $1.freeResets },
+                notice: accounts.count == 1 ? first.notice : nil)
             return ProviderTileItem(primary: primary, accounts: accounts)
         }
     }
@@ -459,6 +460,8 @@ fileprivate struct ProvidersTile: View {
 
     private var isMultiAccount: Bool { accounts.count > 1 }
     private var accountsNoun: String { accounts.allSatisfy(\.isQuotaGroup) ? "groups" : "accounts" }
+    /// Accounts with no numbers, each with its reason.
+    private var noticed: [LimitGroup] { accounts.filter { $0.notice != nil } }
     private var selectedAccount: LimitGroup? {
         accounts.indices.contains(accountTab) ? accounts[accountTab] : accounts.first
     }
@@ -474,6 +477,12 @@ fileprivate struct ProvidersTile: View {
             if !expanded {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(Array(group.rows.enumerated()), id: \.element.id) { i, row in limitLine(row, i) }
+                    ForEach(noticed) { account in
+                        Text(isMultiAccount ? "\(ProviderTileItem.tabTitle(for: account)): \(account.notice ?? "")" : account.notice ?? "")
+                            .font(.system(size: 9.5))
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     if isMultiAccount {
                         Text("Lowest of \(accounts.count) \(accountsNoun) · tap for each one")
                             .font(.system(size: 9.5))
@@ -639,7 +648,7 @@ fileprivate struct ProvidersTile: View {
                 } label: {
                     HStack(spacing: 5) {
                         Text(ProviderTileItem.tabTitle(for: account)).lineLimit(1)
-                        Text(Fmt.percent(account.lowest)).monospacedDigit()
+                        Text(account.rows.isEmpty ? "—" : Fmt.percent(account.lowest)).monospacedDigit()
                     }
                     .font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(on ? .white : .secondary)
@@ -679,10 +688,12 @@ fileprivate struct ProvidersTile: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
-            Text("\(Fmt.percent(account.lowest)) left")
-                .font(.system(size: 10.5, weight: .semibold))
-                .monospacedDigit()
-                .foregroundStyle(Theme.text(for: Level(remaining: account.lowest)))
+            if !account.rows.isEmpty {
+                Text("\(Fmt.percent(account.lowest)) left")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .monospacedDigit()
+                    .foregroundStyle(Theme.text(for: Level(remaining: account.lowest)))
+            }
         }
     }
 
@@ -751,6 +762,12 @@ fileprivate struct ProvidersTile: View {
 
     private func quotaRows(for target: LimitGroup) -> some View {
         VStack(alignment: .leading, spacing: 11) {
+            if let notice = target.notice {
+                Text(notice)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             ForEach(target.rows) { row in
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline) {

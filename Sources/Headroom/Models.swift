@@ -40,9 +40,11 @@ struct ProviderUsage: Codable, Hashable {
     var email: String? = nil
     var metrics: [Metric]
     var resetCredits: ResetCredits?
+    /// Why a known account has no numbers right now, such as an expired login.
+    var notice: String? = nil
 
     enum CodingKeys: String, CodingKey {
-        case provider, plan, account, metrics, email
+        case provider, plan, account, metrics, email, notice
         case resetCredits = "reset_credits"
     }
 }
