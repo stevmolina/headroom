@@ -38,6 +38,8 @@ struct LimitGroup: Identifiable, Hashable {
     var rows: [LimitRow]
     /// Free full resets the provider has granted (Codex), when any.
     var freeResets: Int = 0
+    /// Why this account has no numbers right now, when it has none.
+    var notice: String? = nil
 
     var title: String {
         guard let group else { return provider }
@@ -388,7 +390,8 @@ final class UsageStore {
                     otherProblems = found
                     usageFetchedAt = at
                 }
-                history.record(fresh, at: at)
+                // An old reading repeated is not a new sample.
+                history.record(fresh.filter { $0.notice == nil }, at: at)
                 history.save(to: support)
                 usageError = nil
                 saveCache()
@@ -518,7 +521,7 @@ final class UsageStore {
             }
             return LimitGroup(id: id, provider: card.provider, group: group, plan: card.plan,
                               email: card.email, rows: rows,
-                              freeResets: card.resetCredits?.availableCount ?? 0)
+                              freeResets: card.resetCredits?.availableCount ?? 0, notice: card.notice)
         }
     }
 

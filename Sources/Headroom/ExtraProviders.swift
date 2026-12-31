@@ -231,21 +231,27 @@ enum OpenCode {
 /// used through `CLAUDE_CONFIG_DIR`). tokscale only reads the default
 /// `~/.claude`, so these never reach it. Each dir pairs with a keychain
 /// item whose name carries the first 8 hex of the SHA-256 of the dir path;
-/// its OAuth token reads the same usage API tokscale reads.
+/// its OAuth token reads the same usage API tokscale reads. Pokebots keeps
+/// its own sign-ins the same way, so they can stand in for an expired one.
 enum ClaudeExtraAccounts {
     /// Config dirs beyond the default one, with an account signed in.
     static func configDirs(home: String = FileManager.default.homeDirectoryForCurrentUser.path) -> [URL] {
         let fm = FileManager.default
-        guard let entries = try? fm.contentsOfDirectory(atPath: home) else { return [] }
-        return entries.sorted()
+        let own = ((try? fm.contentsOfDirectory(atPath: home)) ?? []).sorted()
             .filter { $0.hasPrefix(".claude_") }
-            .map { URL(fileURLWithPath: home + "/" + $0, isDirectory: true) }
+            .map { home + "/" + $0 }
+        let shared = home + pokebotsAccounts
+        let pokebots = ((try? fm.contentsOfDirectory(atPath: shared)) ?? []).sorted().map { shared + "/" + $0 }
+        return (own + pokebots)
+            .map { URL(fileURLWithPath: $0, isDirectory: true) }
             .filter { dir in
                 var isDir: ObjCBool = false
                 return fm.fileExists(atPath: dir.path, isDirectory: &isDir) && isDir.boolValue
                     && fm.fileExists(atPath: dir.appendingPathComponent(".claude.json").path)
             }
     }
+
+    private static let pokebotsAccounts = "/Library/Application Support/Pokebots/provider-accounts"
 
     /// `Claude Code-credentials-<hash>` service name for one config dir.
     static func keychainService(forDir path: String) -> String {
@@ -278,7 +284,12 @@ enum ClaudeExtraAccounts {
     }
 
     private struct Credentials: Decodable {
-        struct OAuth: Decodable { var accessToken: String; var subscriptionType: String? }
+        struct OAuth: Decodable {
+            var accessToken: String
+            var subscriptionType: String?
+            /// Milliseconds since 1970.
+            var expiresAt: Double?
+        }
         var claudeAiOauth: OAuth
     }
 
@@ -299,6 +310,18 @@ enum ClaudeExtraAccounts {
 
     /// Claude Code can refresh its own usage even when tokscale cannot read its credentials.
     static func cachedUsage(_ data: Data, now: Date = Date()) -> ProviderUsage? {
+        guard let reading = cachedReading(data, now: now),
+              now.timeIntervalSince(reading.at) < freshFor else { return nil }
+        return reading.card
+    }
+
+    /// A reading this recent needs no remark; an older one shows its time.
+    private static let freshFor: TimeInterval = 15 * 60
+    /// Past this age a reading says too little to show.
+    private static let keptFor: TimeInterval = 6 * 3600
+
+    /// The same reading with its time, however old. Limits already reset are dropped.
+    static func cachedReading(_ data: Data, now: Date = Date()) -> (card: ProviderUsage, at: Date)? {
         guard let config = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let account = config["oauthAccount"] as? [String: Any],
               let id = account["accountUuid"] as? String, !id.isEmpty,
@@ -306,12 +329,12 @@ enum ClaudeExtraAccounts {
               let cache = config["cachedUsageUtilization"] as? [String: Any],
               cache["accountUuid"] as? String == id,
               let ms = cache["fetchedAtMs"] as? Double,
-              (0..<900).contains(now.timeIntervalSince1970 - ms / 1000),
+              now.timeIntervalSince1970 >= ms / 1000,
               let usage = cache["utilization"] as? [String: Any],
               let report = try? JSONSerialization.data(withJSONObject: usage),
               var card = decode(report, email: email, plan: nil) else { return nil }
         card.metrics.removeAll { ($0.resetsAt ?? .distantFuture) <= now }
-        return card.metrics.isEmpty ? nil : card
+        return card.metrics.isEmpty ? nil : (card, Date(timeIntervalSince1970: ms / 1000))
     }
 
     /// Usage JSON → one Claude card. Pure, so it is testable.
@@ -336,8 +359,33 @@ enum ClaudeExtraAccounts {
                              metrics: metrics, resetCredits: nil)
     }
 
-    /// One extra account's card, or nil when its token or the API fails.
-    static func read(dir: URL) async -> ProviderUsage? {
+    enum Reading {
+        case card(ProviderUsage)
+        /// No usable login: missing, or refused by the API.
+        case signedOut
+        /// Anything else, such as no connection.
+        case failed
+    }
+
+    /// What the direct reads remember between polls: when a rate limit ends,
+    /// per config dir, and each account's last live card.
+    actor Memory {
+        private var waits: [String: Date] = [:]
+        private var last: [String: (card: ProviderUsage, at: Date)] = [:]
+
+        func mustWait(_ dir: String, now: Date = Date()) -> Bool { waits[dir].map { $0 > now } ?? false }
+        func wait(_ dir: String, seconds: Double) { waits[dir] = Date().addingTimeInterval(seconds) }
+        func keep(_ card: ProviderUsage, email: String, at: Date) { last[email] = (card, at) }
+        func reading(_ email: String, now: Date) -> (card: ProviderUsage, at: Date)? {
+            guard var kept = last[email] else { return nil }
+            kept.card.metrics.removeAll { ($0.resetsAt ?? .distantFuture) <= now }
+            return kept.card.metrics.isEmpty ? nil : kept
+        }
+    }
+    private static let memory = Memory()
+
+    /// One config dir's card, or why it gave none.
+    static func read(dir: URL) async -> Reading {
         let security = URL(fileURLWithPath: "/usr/bin/security")
         let result = await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
@@ -346,26 +394,81 @@ enum ClaudeExtraAccounts {
             }
         }
         guard case .success(let output) = result,
-              let creds = try? JSONDecoder().decode(Credentials.self, from: output.out) else { return nil }
+              let creds = try? JSONDecoder().decode(Credentials.self, from: output.out) else { return .signedOut }
+        // Asking with an expired login only uses up the rate limit.
+        if let ms = creds.claudeAiOauth.expiresAt, ms / 1000 <= Date().timeIntervalSince1970 { return .signedOut }
+        if await memory.mustWait(dir.path) { return .failed }
         var request = URLRequest(url: URL(string: "https://api.anthropic.com/api/oauth/usage")!)
         request.setValue("Bearer \(creds.claudeAiOauth.accessToken)", forHTTPHeaderField: "Authorization")
         request.setValue("oauth-2025-04-20", forHTTPHeaderField: "anthropic-beta")
         request.timeoutInterval = 20
-        guard let (data, response) = try? await URLSession.shared.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        guard let (data, response) = try? await URLSession.shared.data(for: request) else { return .failed }
+        let http = response as? HTTPURLResponse
+        let status = http?.statusCode
+        if status == 429 {
+            let asked = http?.value(forHTTPHeaderField: "Retry-After").flatMap(Double.init) ?? 300
+            await memory.wait(dir.path, seconds: min(3600, max(60, asked)))
+        }
+        guard status == 200 else { return status == 401 ? .signedOut : .failed }
         let plan = creds.claudeAiOauth.subscriptionType.map { $0.prefix(1).uppercased() + $0.dropFirst() }
-        return decode(data, email: email(inDir: dir), plan: plan)
+        return decode(data, email: email(inDir: dir), plan: plan).map(Reading.card) ?? .failed
     }
 
     /// Every extra account's card.
     static func readAll() async -> [ProviderUsage] {
+        await cards(dirs: configDirs(), skipping: defaultEmail(), memory: memory, read: { await read(dir: $0) })
+    }
+
+    /// One card per account. Dirs signed in to the same account back each
+    /// other up. An account with its own `~/.claude_*` dir never vanishes: with
+    /// no reading at all it keeps a card that says why.
+    static func cards(dirs: [URL], skipping defaultEmail: String?,
+                      memory: Memory = Memory(), now: Date = Date(),
+                      read: (URL) async -> Reading) async -> [ProviderUsage] {
+        var order: [String] = []
+        var byEmail: [String: [URL]] = [:]
+        for dir in dirs {
+            guard let email = email(inDir: dir), !email.isEmpty, email != defaultEmail else { continue }
+            if byEmail[email] == nil { order.append(email) }
+            byEmail[email, default: []].append(dir)
+        }
         var cards: [ProviderUsage] = []
-        for dir in configDirs() {
-            if let card = await read(dir: dir) {
-                cards.append(card)
-            } else if let data = try? Data(contentsOf: dir.appendingPathComponent(".claude.json")),
-                      let card = cachedUsage(data) {
-                cards.append(card)
+        for email in order {
+            let dirs = byEmail[email] ?? []
+            var found: ProviderUsage?
+            var signedOut = true
+            for dir in dirs {
+                switch await read(dir) {
+                case .card(let card): found = card
+                case .signedOut: break
+                case .failed: signedOut = false
+                }
+                if found != nil { break }
+            }
+            if let found {
+                await memory.keep(found, email: email, at: now)
+            } else {
+                // The newest reading on hand: our own last one or Claude Code's.
+                var readings = dirs.compactMap { dir in
+                    (try? Data(contentsOf: dir.appendingPathComponent(".claude.json"))).flatMap { cachedReading($0, now: now) }
+                }
+                if let kept = await memory.reading(email, now: now) { readings.append(kept) }
+                if let newest = readings.max(by: { $0.at < $1.at }), now.timeIntervalSince(newest.at) < keptFor {
+                    var card = newest.card
+                    if now.timeIntervalSince(newest.at) >= freshFor {
+                        let time = newest.at.formatted(date: .omitted, time: .shortened)
+                        card.notice = (signedOut ? "Login expired" : "Could not refresh") + " · Last reading \(time)"
+                    }
+                    found = card
+                }
+            }
+            if let found {
+                cards.append(found)
+            } else if dirs.contains(where: { $0.lastPathComponent.hasPrefix(".claude_") }) {
+                cards.append(ProviderUsage(
+                    provider: "Claude", plan: nil, account: nil, email: email, metrics: [], resetCredits: nil,
+                    notice: signedOut ? "Login expired. Open Claude Code with this account to renew it."
+                                      : "Could not read usage. Retrying."))
             }
         }
         return cards
